@@ -1,0 +1,35 @@
+name: Feature request
+description: Suggest a new tool or a change to an existing one
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do that you cannot do now?
+      description: Describe the task, not the solution. What did you ask your assistant to do, and where did it get stuck?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should the server do?
+      description: A new tool, a new argument, a different default. An example call and result help.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried instead?
+      description: Workarounds, or other tools that already do this.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would be willing to open a pull request for this.
+          required: false

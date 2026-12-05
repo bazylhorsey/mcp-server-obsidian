@@ -6,12 +6,12 @@
     "url": "https://github.com/bazylhorsey/mcp-server-obsidian",
     "source": "github"
   },
-  "version": "2.0.0",
+  "version": "2.0.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "mcp-server-obsidian",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "transport": {
         "type": "stdio"
       },

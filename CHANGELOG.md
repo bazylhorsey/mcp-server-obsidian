@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-05
+
+### Fixed
+
+- **The package page on npm showed no README.** The README lived in `docs/`, and npm only
+  reads one from the root of the package. It now sits at the root of the repository and of the
+  package, with its links to the other documents adjusted.
+
 ## [2.0.0] - 2026-12-05
 
 A security and correctness release. Everyone on 1.0.0 should upgrade. The project also has
@@ -161,6 +169,7 @@ a new name, `mcp-server-obsidian`, and is on npm for the first time.
 
 Initial version.
 
+[2.0.1]: https://github.com/bazylhorsey/mcp-server-obsidian/releases/tag/v2.0.1
 [2.0.0]: https://github.com/bazylhorsey/mcp-server-obsidian/releases/tag/v2.0.0
 [1.0.0]: https://github.com/bazylhorsey/mcp-server-obsidian/tree/ba06b16757467b5a0acf5eebc71398213c254ede
 [#3]: https://github.com/bazylhorsey/mcp-server-obsidian/issues/3

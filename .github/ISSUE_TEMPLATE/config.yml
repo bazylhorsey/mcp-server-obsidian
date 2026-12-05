@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question or share your setup
+    url: https://github.com/bazylhorsey/mcp-server-obsidian/discussions
+    about: Questions about configuring or using the server belong in Discussions, not in issues.
+  - name: Report a security vulnerability
+    url: https://github.com/bazylhorsey/mcp-server-obsidian/security/advisories/new
+    about: Report it privately. Please do not open a public issue for a vulnerability.

@@ -21,13 +21,13 @@ This is an independent community project. It is not affiliated with or endorsed 
 
 ## 📚 Documentation
 
-- **[Quick Start Guide](./QUICKSTART.md)** - Get up and running in 5 minutes
-- **[Claude Desktop Setup](./CLAUDE_DESKTOP_SETUP.md)** - Connect to Claude Desktop
-- **[Vault Types Explained](./VAULT_TYPES.md)** - Understanding local/remote/API configurations
-- **[Testing Guide](./TESTING.md)** - Running tests and contributing
-- **[API Documentation](./README.md#available-mcp-tools)** - Complete tool reference
-- **[Changelog](../CHANGELOG.md)** - What changed in each release
-- **[Security Policy](../SECURITY.md)** - Reporting a vulnerability
+- **[Quick Start Guide](./docs/QUICKSTART.md)** - Get up and running in 5 minutes
+- **[Claude Desktop Setup](./docs/CLAUDE_DESKTOP_SETUP.md)** - Connect to Claude Desktop
+- **[Vault Types Explained](./docs/VAULT_TYPES.md)** - Understanding local/remote/API configurations
+- **[Testing Guide](./docs/TESTING.md)** - Running tests and contributing
+- **[API Documentation](#available-mcp-tools)** - Complete tool reference
+- **[Changelog](./CHANGELOG.md)** - What changed in each release
+- **[Security Policy](./SECURITY.md)** - Reporting a vulnerability
 
 ## Features
 
@@ -164,7 +164,7 @@ With Claude Code:
 claude mcp add obsidian -e OBSIDIAN_VAULT_PATH=/path/to/your/vault -- npx -y mcp-server-obsidian
 ```
 
-See [Claude Desktop Setup](./CLAUDE_DESKTOP_SETUP.md) for a walk-through. To install the `mcp-server-obsidian` command instead of using `npx`:
+See [Claude Desktop Setup](./docs/CLAUDE_DESKTOP_SETUP.md) for a walk-through. To install the `mcp-server-obsidian` command instead of using `npx`:
 
 ```bash
 npm install -g mcp-server-obsidian
@@ -248,7 +248,7 @@ A configuration file that exists but is invalid stops the server with an explana
 **Remote Vault (`type: "remote"`)**
 - Connects to a self-hosted sync server via HTTP/REST API
 - For vaults hosted on your own cloud infrastructure (not Obsidian's sync service)
-- Requires a server that implements the small REST contract described in [Vault Types Explained](./VAULT_TYPES.md#the-remote-vault-rest-contract)
+- Requires a server that implements the small REST contract described in [Vault Types Explained](./docs/VAULT_TYPES.md#the-remote-vault-rest-contract)
 
 **Obsidian API (Optional)**
 - Only needed if you want to control the Obsidian desktop app
@@ -788,7 +788,7 @@ Defaults: `Daily Notes/YYYY-MM-DD`, `Weekly Notes/GGGG-[W]WW`, `Monthly Notes/YY
 - Remote vaults: Use HTTPS and secure API keys
 - API keys: Never commit to version control
 
-To report a vulnerability, see the [Security Policy](../SECURITY.md).
+To report a vulnerability, see the [Security Policy](./SECURITY.md).
 
 ## Requirements
 

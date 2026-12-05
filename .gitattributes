@@ -1,0 +1,4 @@
+# Store text with LF line endings so the shell scripts also run from a Windows checkout.
+* text=auto eol=lf
+
+package-lock.json linguist-generated

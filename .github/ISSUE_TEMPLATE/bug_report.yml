@@ -1,0 +1,110 @@
+name: Bug report
+description: Something does not work the way the documentation says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+
+        **Security problems go elsewhere.** If a tool can be made to read or change files outside
+        the vault, or you found any other vulnerability, please use
+        [a private report](https://github.com/bazylhorsey/mcp-server-obsidian/security/advisories/new)
+        instead of an issue.
+
+  - type: input
+    id: version
+    attributes:
+      label: Server version
+      description: Run `npx -y mcp-server-obsidian --version`.
+      placeholder: "2.0.1"
+    validations:
+      required: true
+
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      description: Run `node --version`.
+      placeholder: "v24.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: client
+    attributes:
+      label: MCP client
+      description: The application that starts the server, with its version.
+      placeholder: "Claude Desktop 1.x, Claude Code, Cursor, ..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: vault
+    attributes:
+      label: Vault type
+      description: See [Vault Types](https://github.com/bazylhorsey/mcp-server-obsidian/blob/master/docs/VAULT_TYPES.md).
+      options:
+        - Local folder
+        - Remote vault server
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: The tool that was called, its arguments and what came back.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: A small vault or a few lines of note content that show the problem helps a lot.
+      placeholder: |
+        1. A note `Projects/Plan.md` containing ...
+        2. Ask the assistant to ...
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log
+      description: |
+        The server writes its log to stderr. Claude Desktop keeps it in its MCP log files.
+        Remove private paths, note titles and keys first.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: The relevant part of `obsidian-mcp.json` or your MCP client's server entry. **Remove API keys.**
+      render: json
+    validations:
+      required: false

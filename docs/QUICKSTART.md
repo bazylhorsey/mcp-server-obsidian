@@ -91,7 +91,7 @@ Once connected, you can use these tools:
 - `suggest_links` - Suggest potential links
 - `find_path` - Find how two notes are connected
 
-Plus canvas, Dataview, template and periodic-note tools; see the [full list](README.md#available-mcp-tools).
+Plus canvas, Dataview, template and periodic-note tools; see the [full list](../README.md#available-mcp-tools).
 
 ## Example Prompts
 
@@ -190,6 +190,6 @@ This will automatically recompile when you make changes.
 
 ## Next Steps
 
-- See [README.md](README.md) for full documentation
+- See [README.md](../README.md) for full documentation
 - Check [obsidian-mcp.example.json](../obsidian-mcp.example.json) for configuration examples
 - Explore the source code in `src/` for customization
