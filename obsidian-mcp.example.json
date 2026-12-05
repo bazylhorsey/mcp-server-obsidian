@@ -3,8 +3,8 @@
     {
       "name": "my-local-vault",
       "type": "local",
-      "path": "/path/to/your/obsidian/vault",
-      "description": "Local vault - direct filesystem access to your Obsidian folder"
+      "path": "~/Documents/ObsidianVault",
+      "description": "Local vault - direct filesystem access to your Obsidian folder. Add \"readOnly\": true to forbid every change."
     },
     {
       "name": "my-cloud-vault",
@@ -12,17 +12,26 @@
       "url": "https://your-obsidian-sync-server.com/api",
       "apiKey": "your-api-key-here",
       "syncInterval": 60000,
-      "description": "Self-hosted cloud vault - connects to your own sync server (like Obsidian Sync alternative, CouchDB, etc.)"
+      "description": "OPTIONAL: self-hosted sync server that implements the REST contract in docs/VAULT_TYPES.md. Not for Obsidian Sync."
     }
   ],
+  "periodicNotes": {
+    "daily": {
+      "folder": "Daily Notes",
+      "format": "YYYY-MM-DD"
+    },
+    "weekly": {
+      "folder": "Weekly Notes",
+      "format": "GGGG-[W]WW"
+    }
+  },
+  "templates": {
+    "folder": "Templates"
+  },
   "obsidianApi": {
-    "restApiUrl": "http://localhost:27124",
+    "restApiUrl": "http://127.0.0.1:27123",
     "apiKey": "your-local-rest-api-key",
     "vaultName": "my-local-vault",
-    "description": "OPTIONAL: Only needed if you want to control Obsidian app (open notes in app, execute commands). Requires 'Local REST API' plugin installed in Obsidian."
-  },
-  "server": {
-    "name": "obsidian-mcp-server",
-    "version": "1.0.0"
+    "description": "OPTIONAL: Only needed if you want to control the Obsidian app (open notes in app, execute commands). Requires the 'Local REST API' plugin with its HTTP server enabled."
   }
 }

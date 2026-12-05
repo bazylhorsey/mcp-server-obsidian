@@ -40,7 +40,12 @@ What Obsidian does NOT provide:
 }
 ```
 
-**How it works:** Reads and writes markdown files directly from the filesystem.
+**How it works:** Reads and writes markdown files directly from the filesystem. The folder does not have to be an Obsidian vault: any folder of Markdown files works, for example a [Foam](https://foambubble.github.io/) workspace.
+
+**Optional settings:**
+- `"readOnly": true` - refuse every tool that would create, change or delete something
+- `"allowSymlinksOutsideVault": true` - follow symbolic links that lead out of the vault folder (refused by default)
+- `"rescanIntervalMs": 1000` - minimum time between checks of the folder for changes made by other programs
 
 ---
 ### 2. Remote Vault (`type: "remote"`)
@@ -65,7 +70,27 @@ What Obsidian does NOT provide:
 
 **How it works:** Makes HTTP requests to your API to read/write notes.
 
-**⚠️ You need to implement the server yourself!** This is for advanced users who want to build custom sync infrastructure.
+**⚠️ You need to implement the server yourself!** This is for advanced users who want to build custom sync infrastructure. The Obsidian "Local REST API" plugin speaks a different protocol and is **not** a remote vault server; see the next section for what that plugin is used for.
+
+#### The remote vault REST contract
+
+All requests carry `Authorization: Bearer <apiKey>` when an `apiKey` is configured. Note paths are vault-relative, use forward slashes, and are percent-encoded one segment at a time (`/vault/Projects/My%20Note.md`).
+
+| Request | Purpose | Response |
+|---|---|---|
+| `GET /` | Connection check at startup | Any `2xx` |
+| `GET /vault` | List every note with its content | `{"notes": [{"path": "a/b.md", "content": "..."}]}` (a bare array is accepted too) |
+| `GET /vault/{path}` | Read one note | `{"content": "..."}` or the raw Markdown; `404` if it does not exist |
+| `POST /vault/{path}` | Create a note; body `{"content": "..."}` | Any `2xx` |
+| `PUT /vault/{path}` | Replace a note; body `{"content": "..."}` | Any `2xx` |
+| `DELETE /vault/{path}` | Delete a note | Any `2xx` |
+| `POST /search` *(optional)* | Server-side search; body `{"query", "tags", "folder", "limit"}` | `{"notes": [...]}` |
+| `GET /stats` *(optional)* | Vault statistics | `{"noteCount", "totalWords", "totalLinks", "tags"}` |
+| `GET /folders`, `GET /tags` *(optional)* | Folder and tag lists | Array of strings |
+
+When an optional route answers with an error, the MCP server computes the result itself from the notes it has loaded. The whole vault is re-read every `syncInterval` milliseconds; without `syncInterval` it is read once at startup.
+
+Canvas, template and periodic-note tools need files on disk and are not available for remote vaults.
 
 ---
 
@@ -83,14 +108,18 @@ What Obsidian does NOT provide:
 ```json
 {
   "obsidianApi": {
-    "restApiUrl": "http://localhost:27124",
+    "restApiUrl": "http://127.0.0.1:27123",
     "apiKey": "your-plugin-api-key",
     "vaultName": "my-vault"
   }
 }
 ```
 
-**How it works:** Sends commands to the running Obsidian application.
+**How it works:** Sends commands to the running Obsidian application. It adds four tools: `open_in_obsidian`, `get_active_note`, `list_obsidian_commands` and `execute_obsidian_command`.
+
+**Which URL:** the plugin serves HTTPS on port 27124 with a certificate of its own, and plain HTTP on port 27123 once you enable "Enable HTTP server" in its settings. Either use `http://127.0.0.1:27123`, or use `https://127.0.0.1:27124` and start the MCP server with `NODE_EXTRA_CA_CERTS` pointing at the certificate downloaded from the plugin settings.
+
+**Without the plugin:** with only `vaultName` set, `open_in_obsidian` returns an `obsidian://` link for you to open; the other three tools are not offered.
 
 **Note:** This is completely separate from vault access. You still need a vault configuration (local or remote).
 
@@ -231,4 +260,5 @@ Note: iCloud handles the syncing - you just access the local folder.
 - **Cloud sync users (iCloud, Dropbox, Obsidian Sync):** Still use `type: "local"` pointing to the synced folder
 - **Advanced users with custom servers:** Use `type: "remote"` with your API URL
 - **Want app integration:** Add `obsidianApi` config + install "Local REST API" community plugin
+- **No Obsidian at all:** Still `type: "local"` - the server only needs the folder of Markdown files
 - **Remember:** Obsidian has NO public cloud API - by design!

@@ -1,13 +1,20 @@
 /**
  * Obsidian API integration layer
- * Provides advanced features through Obsidian's Local REST API plugin
- * or Obsidian URI protocol
+ * Controls the running Obsidian app through the "Local REST API" community
+ * plugin (https://github.com/coddingtonbear/obsidian-local-rest-api), with the
+ * Obsidian URI protocol as a fallback for opening notes.
  */
 
-import axios, { AxiosInstance } from 'axios';
 import type { VaultOperationResult } from '../types/index.js';
+import { errorMessage } from '../utils/errors.js';
+import { HttpClient, HttpError, encodePath } from '../utils/http.js';
+import { normalizeVaultRelativePath, resolveVaultPath } from '../utils/paths.js';
 
 export interface ObsidianAPIConfig {
+  /**
+   * Base URL of the Local REST API plugin, e.g. `http://127.0.0.1:27123`
+   * (plain HTTP, has to be enabled in the plugin) or `https://127.0.0.1:27124`.
+   */
   restApiUrl?: string;
   apiKey?: string;
   vaultName?: string;
@@ -15,8 +22,11 @@ export interface ObsidianAPIConfig {
 
 export interface OpenNoteOptions {
   newLeaf?: boolean;
-  mode?: 'source' | 'preview' | 'live';
-  viewMode?: 'source' | 'preview';
+}
+
+export interface ObsidianCommand {
+  id: string;
+  name: string;
 }
 
 export interface CommandResult {
@@ -25,25 +35,45 @@ export interface CommandResult {
   error?: string;
 }
 
+function describe(error: unknown): string {
+  if (error instanceof HttpError) {
+    // The plugin answers errors with { message, errorCode }.
+    try {
+      const body = JSON.parse(error.body);
+      if (body && typeof body.message === 'string') {
+        return `${error.message}: ${body.message}`;
+      }
+    } catch {
+      // Not JSON; the status line is all there is.
+    }
+  }
+  return errorMessage(error);
+}
+
 /**
  * Integration with Obsidian's advanced features
  */
 export class ObsidianAPI {
-  private client?: AxiosInstance;
+  private client?: HttpClient;
   private config: ObsidianAPIConfig;
 
   constructor(config: ObsidianAPIConfig = {}) {
     this.config = config;
 
     if (config.restApiUrl) {
-      this.client = axios.create({
-        baseURL: config.restApiUrl,
-        headers: {
-          'Authorization': config.apiKey ? `Bearer ${config.apiKey}` : undefined
-        },
-        timeout: 5000
+      this.client = new HttpClient({
+        baseUrl: config.restApiUrl,
+        apiKey: config.apiKey,
+        timeoutMs: 5000
       });
     }
+  }
+
+  /**
+   * True when the REST API is configured (as opposed to URI-only operation)
+   */
+  get hasRestApi(): boolean {
+    return this.client !== undefined;
   }
 
   /**
@@ -67,24 +97,26 @@ export class ObsidianAPI {
    */
   async openNote(path: string, options: OpenNoteOptions = {}): Promise<VaultOperationResult<string | void>> {
     try {
+      const file = normalizeVaultRelativePath(path);
+      // Same rules as any vault path: relative, no `..` segments.
+      resolveVaultPath('/', file);
+
       if (this.client) {
         // Use REST API
-        await this.client.post('/open', {
-          file: path,
-          newLeaf: options.newLeaf,
-          mode: options.mode
+        await this.client.post(`/open/${encodePath(file)}`, undefined, {
+          query: { newLeaf: options.newLeaf ? 'true' : undefined }
         });
         return { success: true };
       } else if (this.config.vaultName) {
         // Use URI protocol
         const uri = this.buildObsidianURI('open', {
           vault: this.config.vaultName,
-          file: path,
+          file,
           newpane: options.newLeaf ? 'true' : undefined
         });
 
-        // Note: In Node.js, we can't directly open URIs. This would need to be handled
-        // by the client application or shell command
+        // A Node.js process cannot follow a URI itself; the client application
+        // (or the user) opens it.
         return {
           success: true,
           data: uri
@@ -98,7 +130,7 @@ export class ObsidianAPI {
     } catch (error) {
       return {
         success: false,
-        error: `Failed to open note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to open note: ${describe(error)}`
       };
     }
   }
@@ -114,10 +146,14 @@ export class ObsidianAPI {
           error: 'REST API not configured'
         };
       }
+      if (typeof commandId !== 'string' || commandId.trim().length === 0) {
+        return {
+          success: false,
+          error: 'Command id is required'
+        };
+      }
 
-      const response = await this.client.post('/commands/execute', {
-        commandId
-      });
+      const response = await this.client.post(`/commands/${encodeURIComponent(commandId.trim())}/`);
 
       return {
         success: true,
@@ -126,7 +162,7 @@ export class ObsidianAPI {
     } catch (error) {
       return {
         success: false,
-        error: `Failed to execute command: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to execute command: ${describe(error)}`
       };
     }
   }
@@ -134,7 +170,7 @@ export class ObsidianAPI {
   /**
    * Get active file in Obsidian
    */
-  async getActiveFile(): Promise<VaultOperationResult<string>> {
+  async getActiveFile(): Promise<VaultOperationResult<any>> {
     try {
       if (!this.client) {
         return {
@@ -143,79 +179,21 @@ export class ObsidianAPI {
         };
       }
 
-      const response = await this.client.get('/active');
-      return {
-        success: true,
-        data: response.data.path || response.data
-      };
-    } catch (error) {
-      return {
-        success: false,
-        error: `Failed to get active file: ${error instanceof Error ? error.message : String(error)}`
-      };
-    }
-  }
-
-  /**
-   * Create a daily note
-   */
-  async createDailyNote(date?: Date): Promise<VaultOperationResult<string>> {
-    try {
-      if (this.client) {
-        const response = await this.client.post('/daily-notes', {
-          date: date?.toISOString()
-        });
-        return {
-          success: true,
-          data: response.data.path
-        };
-      } else if (this.config.vaultName) {
-        const uri = this.buildObsidianURI('daily', {
-          vault: this.config.vaultName
-        });
-
-        return {
-          success: true,
-          data: uri
-        };
-      }
-
-      return {
-        success: false,
-        error: 'No Obsidian API connection configured'
-      };
-    } catch (error) {
-      return {
-        success: false,
-        error: `Failed to create daily note: ${error instanceof Error ? error.message : String(error)}`
-      };
-    }
-  }
-
-  /**
-   * Search within Obsidian
-   */
-  async search(query: string): Promise<VaultOperationResult<any[]>> {
-    try {
-      if (!this.client) {
-        return {
-          success: false,
-          error: 'REST API not configured'
-        };
-      }
-
-      const response = await this.client.get('/search', {
-        params: { query }
+      // The note+json representation carries the path along with the content.
+      const response = await this.client.get('/active/', {
+        accept: 'application/vnd.olrapi.note+json'
       });
-
       return {
         success: true,
-        data: response.data.results || response.data
+        data: response.data
       };
     } catch (error) {
+      if (error instanceof HttpError && error.status === 404) {
+        return { success: false, error: 'No file is active in Obsidian' };
+      }
       return {
         success: false,
-        error: `Failed to search: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to get active file: ${describe(error)}`
       };
     }
   }
@@ -223,7 +201,7 @@ export class ObsidianAPI {
   /**
    * Get list of available commands
    */
-  async listCommands(): Promise<VaultOperationResult<string[]>> {
+  async listCommands(): Promise<VaultOperationResult<ObsidianCommand[]>> {
     try {
       if (!this.client) {
         return {
@@ -232,15 +210,16 @@ export class ObsidianAPI {
         };
       }
 
-      const response = await this.client.get('/commands');
+      const response = await this.client.get('/commands/');
+      const commands = Array.isArray(response.data) ? response.data : response.data?.commands;
       return {
         success: true,
-        data: response.data
+        data: Array.isArray(commands) ? commands : []
       };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to list commands: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to list commands: ${describe(error)}`
       };
     }
   }

@@ -1,4 +1,4 @@
-import { extractInternalLinks, extractEmbedLinks, extractTags, parseNote, serializeNote, countWords } from '../markdown.js';
+import { extractInternalLinks, extractEmbedLinks, extractTags, maskCode, parseNote, parseMarkdown, serializeNote, countWords, titleFromPath } from '../markdown.js';
 
 describe('Markdown Utils', () => {
   describe('extractInternalLinks', () => {
@@ -233,4 +233,224 @@ More text`;
       expect(count).toBeGreaterThan(0);
     });
   });
+
+  describe('extractInternalLinks (Obsidian link forms)', () => {
+    it('separates the heading from the target', () => {
+      const links = extractInternalLinks('See [[Note#Heading]] and [[Note#^block-id|that block]].', 'source.md');
+
+      expect(links).toEqual([
+        { source: 'source.md', target: 'Note', type: 'internal', text: 'Note#Heading', subpath: 'Heading' },
+        { source: 'source.md', target: 'Note', type: 'internal', text: 'that block', subpath: '^block-id' },
+      ]);
+    });
+
+    it('does not report embeds as internal links', () => {
+      const links = extractInternalLinks('![[image.png]] and [[real]]', 'source.md');
+
+      expect(links.map(link => link.target)).toEqual(['real']);
+    });
+
+    it('skips links to a heading of the same note', () => {
+      expect(extractInternalLinks('Jump to [[#Summary]].', 'source.md')).toHaveLength(0);
+    });
+
+    it('ignores links inside code', () => {
+      const content = [
+        'Real [[one]].',
+        '```',
+        'Example: [[not-a-link]]',
+        '```',
+        'Inline `[[also-not]]` and real [[two]].',
+        '~~~md',
+        '[[nope]]',
+        '~~~',
+      ].join('\n');
+
+      expect(extractInternalLinks(content, 'source.md').map(link => link.target)).toEqual(['one', 'two']);
+    });
+
+    it('reads the escaped pipe used inside tables', () => {
+      const links = extractInternalLinks('| [[note\\|alias]] |', 'source.md');
+
+      expect(links[0].target).toBe('note');
+      expect(links[0].text).toBe('alias');
+    });
+
+    it('extracts relative markdown links but not web links', () => {
+      const content = [
+        '[Plan](Projects/Plan.md), [spaced](My%20Note.md#Section), [bare](Other)',
+        '[web](https://example.com/a.md), [mail](mailto:a@b.c), [anchor](#top)',
+      ].join('\n');
+
+      const links = extractInternalLinks(content, 'source.md');
+
+      expect(links.map(link => link.target)).toEqual(['Projects/Plan.md', 'My Note.md', 'Other']);
+      expect(links[1].subpath).toBe('Section');
+      expect(links[0].text).toBe('Plan');
+    });
+
+    it('keeps links in document order', () => {
+      const links = extractInternalLinks('[a](A.md) then [[B]] then [c](C.md)', 'source.md');
+
+      expect(links.map(link => link.target)).toEqual(['A.md', 'B', 'C.md']);
+    });
+  });
+
+  describe('extractEmbedLinks (Obsidian embed forms)', () => {
+    it('drops the size and heading from the target', () => {
+      const links = extractEmbedLinks('![[image.png|300]] ![[Note#Section]]', 'source.md');
+
+      expect(links).toEqual([
+        { source: 'source.md', target: 'image.png', type: 'embed' },
+        { source: 'source.md', target: 'Note', type: 'embed', subpath: 'Section' },
+      ]);
+    });
+
+    it('extracts markdown images that live in the vault', () => {
+      const links = extractEmbedLinks('![alt](assets/pic.png) ![remote](https://example.com/x.png)', 'source.md');
+
+      expect(links.map(link => link.target)).toEqual(['assets/pic.png']);
+    });
+  });
+
+  describe('extractTags (what is and is not a tag)', () => {
+    it('does not turn link headings, URL fragments or anchors into tags', () => {
+      const content = 'See [[Note#Heading]], https://example.com/page#fragment and [top](#anchor). Real #tag.';
+
+      expect(extractTags(content)).toEqual(['tag']);
+    });
+
+    it('ignores tags inside code', () => {
+      const content = 'Use `#not-a-tag` here.\n```css\n#header { color: #fff; }\n```\n#real';
+
+      expect(extractTags(content)).toEqual(['real']);
+    });
+
+    it('requires a non-numeric character', () => {
+      expect(extractTags('Issue #123 and #2024 but #y2024 and #2024/q1')).toEqual(['y2024', '2024/q1']);
+    });
+
+    it('does not treat headings as tags', () => {
+      expect(extractTags('# Heading\n## Another\n#tag-at-line-start')).toEqual(['tag-at-line-start']);
+    });
+
+    it('supports non-ASCII and emoji tags', () => {
+      expect(extractTags('#café #日本語 #проект #🔥')).toEqual(['café', '日本語', 'проект', '🔥']);
+    });
+
+    it('needs whitespace before the hash', () => {
+      expect(extractTags('word#nope (#nope) #yes')).toEqual(['yes']);
+    });
+
+    it('accepts every frontmatter spelling', () => {
+      expect(extractTags('', { tags: 'one, two three' })).toEqual(['one', 'two', 'three']);
+      expect(extractTags('', { tags: ['#hashed', 'nested/tag/', null, 2024] })).toEqual(['hashed', 'nested/tag', '2024']);
+      expect(extractTags('', { tag: 'legacy' })).toEqual(['legacy']);
+      expect(extractTags('', { tags: null })).toEqual([]);
+    });
+  });
+
+  describe('maskCode', () => {
+    it('blanks code while keeping length and line count', () => {
+      const content = 'a `b` c\n```js\nconst x = 1;\n```\nend';
+      const masked = maskCode(content);
+
+      expect(masked).toHaveLength(content.length);
+      expect(masked.split('\n')).toHaveLength(5);
+      expect(masked).toBe('a     c\n     \n            \n   \nend');
+    });
+
+    it('does not open a block for inline triple backticks', () => {
+      const masked = maskCode('```inline``` then [[link]]\nnext #tag');
+
+      expect(masked).toContain('[[link]]');
+      expect(masked).toContain('#tag');
+    });
+
+    it('masks to the end when a fence is never closed', () => {
+      expect(maskCode('```\n[[x]]\n#y').trim()).toBe('');
+    });
+
+    it('needs a closing fence at least as long as the opening one', () => {
+      const masked = maskCode('````\n```\n[[still code]]\n````\n[[link]]');
+
+      expect(masked).not.toContain('still code');
+      expect(masked).toContain('[[link]]');
+    });
+  });
+
+  describe('parseNote (robustness)', () => {
+    it('turns a non-string frontmatter title into text', () => {
+      const note = parseNote('year.md', '---\ntitle: 2024\n---\nBody');
+
+      expect(note.title).toBe('2024');
+      expect(typeof note.title).toBe('string');
+    });
+
+    it('ignores an unusable frontmatter title', () => {
+      expect(parseNote('list.md', '---\ntitle: [a, b]\n---\n# Heading').title).toBe('Heading');
+      expect(parseNote('empty.md', '---\ntitle: ""\n---\nBody').title).toBe('empty');
+    });
+
+    it('does not take a title from a heading inside a code block', () => {
+      const note = parseNote('snippet.md', '```md\n# Not the title\n```\n\n# Real Title #\n');
+
+      expect(note.title).toBe('Real Title');
+    });
+
+    it('keeps a note with invalid frontmatter and reports the problem', () => {
+      const note = parseNote('broken.md', '---\na: [1, 2\n---\nBody with [[link]] and #tag');
+
+      expect(note.content).toBe('Body with [[link]] and #tag');
+      expect(note.frontmatter).toBeUndefined();
+      expect(note.frontmatterError).toEqual(expect.any(String));
+      expect(note.links).toHaveLength(1);
+      expect(note.tags).toEqual(['tag']);
+    });
+
+    it('does not report a frontmatter error for a valid note', () => {
+      expect(parseNote('ok.md', '---\na: 1\n---\nBody')).not.toHaveProperty('frontmatterError');
+    });
+
+    it('never executes JavaScript front matter', () => {
+      (globalThis as any).__noteExecuted = false;
+
+      parseNote('evil.md', '---js\n{ x: (globalThis.__noteExecuted = true) }\n---\nBody');
+
+      expect((globalThis as any).__noteExecuted).toBe(false);
+      delete (globalThis as any).__noteExecuted;
+    });
+
+    it('only strips a trailing .md from the file name', () => {
+      expect(titleFromPath('folder/my.mdnotes/file.md')).toBe('file');
+      expect(titleFromPath('Report.MD')).toBe('Report');
+      expect(titleFromPath('no-extension')).toBe('no-extension');
+    });
+  });
+
+  describe('parseMarkdown', () => {
+    it('returns frontmatter, body and tags', () => {
+      const parsed = parseMarkdown('---\ntags: [a]\n---\nBody #b');
+
+      expect(parsed.frontmatter).toEqual({ tags: ['a'] });
+      expect(parsed.content).toBe('Body #b');
+      expect(parsed.tags).toEqual(['a', 'b']);
+    });
+
+    it('leaves frontmatter undefined when there is none', () => {
+      expect(parseMarkdown('Body').frontmatter).toBeUndefined();
+    });
+  });
+
+  describe('serializeNote (round trip)', () => {
+    it('writes frontmatter that parses back to the same data', () => {
+      const frontmatter = { title: 'A: B', tags: ['x', 'y'], date: '2024-01-15', nested: { key: 'value' } };
+
+      const note = parseNote('n.md', serializeNote({ path: 'n.md', title: 'A: B', content: 'Body', frontmatter }));
+
+      expect(note.frontmatter).toEqual(frontmatter);
+      expect(note.content).toBe('Body');
+    });
+  });
+
 });

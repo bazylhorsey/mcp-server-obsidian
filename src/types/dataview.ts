@@ -22,9 +22,11 @@ export interface DataviewQuery {
   select?: string[];
 }
 
+export type QueryOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'startsWith' | 'endsWith' | 'exists';
+
 export interface QueryFilter {
   field: string;
-  operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'startsWith' | 'endsWith' | 'exists';
+  operator: QueryOperator;
   value?: any;
 }
 
@@ -33,10 +35,13 @@ export interface QuerySort {
   direction: 'asc' | 'desc';
 }
 
+/**
+ * One row of a query result: the note's path and title plus every metadata
+ * field (frontmatter, inline fields, file properties) at the top level.
+ */
 export interface DataviewResult {
   path: string;
   title: string;
-  metadata: Record<string, any>;
   [key: string]: any;
 }
 

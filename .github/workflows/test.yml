@@ -6,19 +6,41 @@ on:
   pull_request:
     branches: [ main, master, develop ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: Node ${{ matrix.node-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
 
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [18.x, 20.x, 22.x]
+        os: [ubuntu-latest]
+        # Every Node.js release line still maintained upstream.
+        node-version: [22.x, 24.x, 26.x]
+        include:
+          # The oldest version that "engines" in package.json allows.
+          - os: ubuntu-latest
+            node-version: 22.13.0
+          # Vaults mostly live on macOS: case-insensitive file system,
+          # temp directory behind a symlink.
+          - os: macos-latest
+            node-version: 24.x
+
+    env:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Use Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version: ${{ matrix.node-version }}
         cache: 'npm'
@@ -27,58 +49,39 @@ jobs:
       run: npm ci
 
     - name: Run linter
-      run: npm run lint || echo "Linting not configured"
+      run: npm run lint
+
+    - name: Type-check
+      run: npm run typecheck
 
     - name: Build
       run: npm run build
 
-    - name: Run tests
-      run: npm test
-
-    - name: Generate coverage report
+    - name: Run tests with coverage
       run: npm run test:coverage
 
+    - name: Check that the built server starts
+      run: |
+        test -f dist/index.js
+        test "$(node dist/index.js --version)" = "$(node -p "require('./package.json').version")"
+
+    - name: Check production dependencies for known vulnerabilities
+      run: npm audit --omit=dev --audit-level=high
+
     - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v4
+      # Only where a Codecov token has been configured for the repository.
+      if: env.CODECOV_TOKEN != '' && matrix.os == 'ubuntu-latest' && matrix.node-version == '24.x'
+      uses: codecov/codecov-action@v7
       with:
-        file: ./coverage/lcov.info
+        files: ./coverage/lcov.info
         flags: unittests
         name: codecov-umbrella
         fail_ci_if_error: false
-      env:
-        CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
-    - name: Archive test results
+    - name: Archive coverage report
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
-        name: test-results-${{ matrix.node-version }}
-        path: |
-          coverage/
-          test-results/
-
-  build-check:
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Use Node.js 20.x
-      uses: actions/setup-node@v4
-      with:
-        node-version: 20.x
-        cache: 'npm'
-
-    - name: Install dependencies
-      run: npm ci
-
-    - name: Build TypeScript
-      run: npm run build
-
-    - name: Check build artifacts
-      run: |
-        if [ ! -f "dist/index.js" ]; then
-          echo "Build artifact dist/index.js not found"
-          exit 1
-        fi
-        echo "Build successful"
+        name: coverage-${{ matrix.os }}-${{ matrix.node-version }}
+        path: coverage/
+        if-no-files-found: ignore

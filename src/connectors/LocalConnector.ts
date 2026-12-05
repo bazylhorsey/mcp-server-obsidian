@@ -4,27 +4,53 @@
 
 import { promises as fs } from 'fs';
 import path from 'path';
-import { glob } from 'glob';
-import chokidar, { FSWatcher } from 'chokidar';
 import { BaseConnector } from './BaseConnector.js';
-import { parseNote, serializeNote, countWords } from '../utils/markdown.js';
+import type { CreateNoteOptions } from './BaseConnector.js';
+import { parseNote } from '../utils/markdown.js';
+import { mergeFrontmatter, replaceBody, splitFrontmatter } from '../utils/frontmatter.js';
+import { assignBacklinks } from '../utils/links.js';
+import { describeError, walkVault, withFileLock } from '../utils/fs.js';
+import { normalizeNotePath, resolveVaultPathStrict } from '../utils/paths.js';
 import type { Note, SearchOptions, VaultOperationResult, VaultStats, VaultConfig } from '../types/index.js';
 
+interface IndexEntry {
+  note: Note;
+  size: number;
+  mtimeMs: number;
+}
+
+const DEFAULT_RESCAN_INTERVAL_MS = 1000;
+const READ_CONCURRENCY = 32;
+
 export class LocalConnector extends BaseConnector {
-  private watcher?: FSWatcher;
-  private notesCache: Map<string, Note> = new Map();
+  private readonly root: string;
+  private readonly rescanIntervalMs: number;
+  private index: Map<string, IndexEntry> = new Map();
+  private lastScan = 0;
+  private scanning?: Promise<void>;
+  private backlinksDirty = true;
 
   constructor(config: VaultConfig) {
     super(config);
     if (!config.path) {
       throw new Error('Local vault path is required');
     }
+    this.root = path.resolve(config.path);
+    this.rescanIntervalMs = config.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
+  }
+
+  get vaultPath(): string {
+    return this.root;
+  }
+
+  invalidate(): void {
+    this.lastScan = 0;
   }
 
   async initialize(): Promise<VaultOperationResult<void>> {
     try {
       // Verify vault path exists
-      const stats = await fs.stat(this.config.path!);
+      const stats = await fs.stat(this.root);
       if (!stats.isDirectory()) {
         return {
           success: false,
@@ -32,62 +58,54 @@ export class LocalConnector extends BaseConnector {
         };
       }
 
-      // Setup file watcher for changes
-      this.watcher = chokidar.watch(path.join(this.config.path!, '**/*.md'), {
-        persistent: true,
-        ignoreInitial: true
-      });
-
-      this.watcher.on('change', (filePath: string) => this.handleFileChange(filePath));
-      this.watcher.on('unlink', (filePath: string) => this.handleFileDelete(filePath));
-
-      // Load all notes into cache
-      await this.refreshCache();
+      // Load all notes into the index
+      await this.refresh(true);
 
       return { success: true };
     } catch (error) {
+      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
       return {
         success: false,
-        error: `Failed to initialize local vault: ${error instanceof Error ? error.message : String(error)}`
+        error: missing
+          ? `Failed to initialize local vault: folder not found: ${this.config.path}`
+          : `Failed to initialize local vault: ${describeError(error, this.config.path)}`
       };
     }
   }
 
   async getNote(notePath: string): Promise<VaultOperationResult<Note>> {
     try {
-      const fullPath = path.join(this.config.path!, notePath);
-      const content = await fs.readFile(fullPath, 'utf-8');
-      const stats = await fs.stat(fullPath);
+      const relativePath = this.canonicalPath(normalizeNotePath(notePath));
+      const note = await this.readNote(relativePath);
 
-      const note = parseNote(notePath, content, stats);
+      // Backlinks come from every other note, so the index has to be current.
+      await this.refresh();
+      this.ensureBacklinks();
 
-      // Add backlinks
-      note.backlinks = this.getBacklinks(notePath);
-
-      // Update cache
-      this.notesCache.set(notePath, note);
-
-      return { success: true, data: note };
+      return { success: true, data: this.index.get(relativePath)?.note ?? note };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to get note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to get note: ${describeError(error, notePath)}`
       };
     }
   }
 
   async getAllNotes(): Promise<VaultOperationResult<Note[]>> {
     try {
-      if (this.notesCache.size === 0) {
-        await this.refreshCache();
-      }
+      await this.refresh();
+      this.ensureBacklinks();
 
-      const notes = Array.from(this.notesCache.values());
+      // Sorted by path, so listings and resource lists come out the same
+      // way every time regardless of the order files were discovered in.
+      const notes = Array.from(this.index.values(), entry => entry.note).sort((a, b) =>
+        a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+      );
       return { success: true, data: notes };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to get all notes: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to get all notes: ${describeError(error)}`
       };
     }
   }
@@ -99,111 +117,109 @@ export class LocalConnector extends BaseConnector {
         return allNotes;
       }
 
-      let results = allNotes.data;
-
-      // Filter by folder
-      if (options.folder) {
-        results = results.filter(note => note.path.startsWith(options.folder!));
-      }
-
-      // Filter by tags
-      if (options.tags && options.tags.length > 0) {
-        results = results.filter(note => {
-          if (!note.tags) return false;
-          return options.tags!.some(tag => note.tags!.includes(tag));
-        });
-      }
-
-      // Search in title and content
-      if (options.query) {
-        const query = options.query.toLowerCase();
-        results = results.filter(note => {
-          const inTitle = note.title.toLowerCase().includes(query);
-          const inContent = options.includeContent && note.content.toLowerCase().includes(query);
-          return inTitle || inContent;
-        });
-      }
-
-      // Apply limit
-      if (options.limit && options.limit > 0) {
-        results = results.slice(0, options.limit);
-      }
-
-      return { success: true, data: results };
+      return { success: true, data: this.filterNotes(allNotes.data, options) };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to search notes: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to search notes: ${describeError(error)}`
       };
     }
   }
 
-  async createNote(notePath: string, content: string, frontmatter?: Record<string, any>): Promise<VaultOperationResult<Note>> {
+  async createNote(notePath: string, content: string, frontmatter?: Record<string, any>, options: CreateNoteOptions = {}): Promise<VaultOperationResult<Note>> {
     try {
-      const fullPath = path.join(this.config.path!, notePath);
+      this.assertWritable();
+
+      const relativePath = this.canonicalPath(normalizeNotePath(notePath));
+      const fullPath = await resolveVaultPathStrict(this.root, relativePath, this.pathOptions);
+
+      // Frontmatter given separately is merged over any block in `content`.
+      const text = frontmatter ? mergeFrontmatter(content, frontmatter) : content;
 
       // Ensure directory exists
       await fs.mkdir(path.dirname(fullPath), { recursive: true });
 
-      const note: Note = {
-        path: notePath,
-        title: frontmatter?.title || notePath.split('/').pop()?.replace('.md', '') || 'Untitled',
-        content,
-        frontmatter
-      };
-
-      const serialized = serializeNote(note);
-      await fs.writeFile(fullPath, serialized, 'utf-8');
+      try {
+        // 'wx' fails if the file exists: creating a note must never silently
+        // replace one that is already there.
+        await fs.writeFile(fullPath, text, { encoding: 'utf-8', flag: options.overwrite ? 'w' : 'wx' });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new Error(`Note already exists: ${relativePath} (use update_note to change it)`, { cause: error });
+        }
+        throw error;
+      }
 
       // Parse the note to get full structure
-      const result = await this.getNote(notePath);
-
-      return result;
+      return await this.getNote(relativePath);
     } catch (error) {
       return {
         success: false,
-        error: `Failed to create note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to create note: ${describeError(error, notePath)}`
       };
     }
   }
 
   async updateNote(notePath: string, content: string, frontmatter?: Record<string, any>): Promise<VaultOperationResult<Note>> {
     try {
-      const fullPath = path.join(this.config.path!, notePath);
+      this.assertWritable();
 
-      const note: Note = {
-        path: notePath,
-        title: frontmatter?.title || notePath.split('/').pop()?.replace('.md', '') || 'Untitled',
-        content,
-        frontmatter
-      };
+      const relativePath = this.canonicalPath(normalizeNotePath(notePath));
+      const fullPath = await resolveVaultPathStrict(this.root, relativePath, this.pathOptions);
 
-      const serialized = serializeNote(note);
-      await fs.writeFile(fullPath, serialized, 'utf-8');
+      await withFileLock(fullPath, async () => {
+        let existing: string;
+        try {
+          existing = await fs.readFile(fullPath, 'utf-8');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new Error(`Note not found: ${relativePath} (use create_note to create it)`, { cause: error });
+          }
+          throw error;
+        }
+
+        let text: string;
+        if (frontmatter !== undefined) {
+          // Frontmatter given explicitly replaces what the note had.
+          text = mergeFrontmatter(content, frontmatter);
+        } else if (splitFrontmatter(content).hasFrontmatter) {
+          // The new content is a complete note with its own frontmatter.
+          text = content;
+        } else {
+          // Body only: keep the existing frontmatter block exactly as it is.
+          text = replaceBody(existing, content);
+        }
+
+        await fs.writeFile(fullPath, text, 'utf-8');
+      });
 
       // Parse the note to get full structure
-      const result = await this.getNote(notePath);
-
-      return result;
+      return await this.getNote(relativePath);
     } catch (error) {
       return {
         success: false,
-        error: `Failed to update note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to update note: ${describeError(error, notePath)}`
       };
     }
   }
 
   async deleteNote(notePath: string): Promise<VaultOperationResult<void>> {
     try {
-      const fullPath = path.join(this.config.path!, notePath);
+      this.assertWritable();
+
+      const relativePath = this.canonicalPath(normalizeNotePath(notePath));
+      const fullPath = await resolveVaultPathStrict(this.root, relativePath, this.pathOptions);
+
       await fs.unlink(fullPath);
-      this.notesCache.delete(notePath);
+      if (this.index.delete(relativePath)) {
+        this.backlinksDirty = true;
+      }
 
       return { success: true };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to delete note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to delete note: ${describeError(error, notePath)}`
       };
     }
   }
@@ -215,160 +231,182 @@ export class LocalConnector extends BaseConnector {
         return { success: false, error: 'Failed to get notes for stats' };
       }
 
-      const notes = allNotes.data;
-      const tags = new Map<string, number>();
-      let totalWords = 0;
-      let totalLinks = 0;
-      let lastModified: Date | undefined;
-
-      for (const note of notes) {
-        totalWords += countWords(note.content);
-
-        if (note.links) {
-          totalLinks += note.links.length;
-        }
-
-        if (note.tags) {
-          for (const tag of note.tags) {
-            tags.set(tag, (tags.get(tag) || 0) + 1);
-          }
-        }
-
-        if (note.modifiedAt && (!lastModified || note.modifiedAt > lastModified)) {
-          lastModified = note.modifiedAt;
-        }
-      }
-
-      const stats: VaultStats = {
-        noteCount: notes.length,
-        totalWords,
-        totalLinks,
-        tags,
-        lastModified
-      };
-
-      return { success: true, data: stats };
+      return { success: true, data: this.computeStats(allNotes.data) };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to get stats: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to get stats: ${describeError(error)}`
       };
     }
   }
 
   async listFolders(): Promise<VaultOperationResult<string[]>> {
     try {
-      const folders = new Set<string>();
       const notes = await this.getAllNotes();
-
-      if (notes.success && notes.data) {
-        for (const note of notes.data) {
-          const folder = path.dirname(note.path);
-          if (folder !== '.') {
-            folders.add(folder);
-          }
-        }
+      if (!notes.success || !notes.data) {
+        return { success: false, error: notes.error ?? 'Failed to list folders' };
       }
 
-      return { success: true, data: Array.from(folders).sort() };
+      return { success: true, data: this.collectFolders(notes.data) };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to list folders: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to list folders: ${describeError(error)}`
       };
     }
   }
 
   async listTags(): Promise<VaultOperationResult<string[]>> {
     try {
-      const tags = new Set<string>();
       const notes = await this.getAllNotes();
-
-      if (notes.success && notes.data) {
-        for (const note of notes.data) {
-          if (note.tags) {
-            note.tags.forEach(tag => tags.add(tag));
-          }
-        }
+      if (!notes.success || !notes.data) {
+        return { success: false, error: notes.error ?? 'Failed to list tags' };
       }
 
-      return { success: true, data: Array.from(tags).sort() };
+      return { success: true, data: this.collectTags(notes.data) };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to list tags: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to list tags: ${describeError(error)}`
       };
     }
   }
 
   async close(): Promise<void> {
-    if (this.watcher) {
-      await this.watcher.close();
-    }
-    this.notesCache.clear();
+    await this.scanning?.catch(() => undefined);
+    this.index.clear();
+    this.backlinksDirty = true;
+    this.lastScan = 0;
   }
 
   // Private helper methods
 
-  private async refreshCache(): Promise<void> {
-    const pattern = path.join(this.config.path!, '**/*.md');
-    const files = await glob(pattern, { ignore: '**/node_modules/**' });
-
-    this.notesCache.clear();
-
-    for (const fullPath of files) {
-      try {
-        const relativePath = path.relative(this.config.path!, fullPath);
-        const content = await fs.readFile(fullPath, 'utf-8');
-        const stats = await fs.stat(fullPath);
-
-        const note = parseNote(relativePath, content, stats);
-        this.notesCache.set(relativePath, note);
-      } catch (error) {
-        console.error(`Failed to parse note ${fullPath}:`, error);
-      }
+  /**
+   * Bring the index in line with the vault folder.
+   *
+   * Obsidian and sync tools change files behind the server's back, so the
+   * folder itself is the source of truth: every file's size and modification
+   * time is compared with what was indexed, and only files that differ are
+   * read again. Checks are spaced `rescanIntervalMs` apart; the server's own
+   * writes update the index directly and never wait for one.
+   */
+  private refresh(force = false): Promise<void> {
+    if (this.scanning) {
+      return this.scanning;
+    }
+    if (!force && Date.now() - this.lastScan < this.rescanIntervalMs) {
+      return Promise.resolve();
     }
 
-    // Add backlinks to all notes
-    for (const note of this.notesCache.values()) {
-      note.backlinks = this.getBacklinks(note.path);
-    }
+    this.scanning = this.scan().finally(() => {
+      this.scanning = undefined;
+      this.lastScan = Date.now();
+    });
+    return this.scanning;
   }
 
-  private getBacklinks(notePath: string): Array<{ source: string; target: string; type: 'internal' | 'embed' | 'external'; text?: string }> {
-    const backlinks: Array<{ source: string; target: string; type: 'internal' | 'embed' | 'external'; text?: string }> = [];
-    const noteTitle = notePath.replace('.md', '');
+  private async scan(): Promise<void> {
+    const files = await walkVault(this.root, {
+      extensions: ['.md'],
+      allowSymlinkEscape: this.pathOptions.allowSymlinkEscape
+    });
 
-    for (const note of this.notesCache.values()) {
-      if (note.links) {
-        for (const link of note.links) {
-          if (link.target === noteTitle || link.target === notePath) {
-            backlinks.push(link);
+    const present = new Set<string>();
+    const stale = files.filter(file => {
+      present.add(file.relativePath);
+      const entry = this.index.get(file.relativePath);
+      return !entry || entry.size !== file.size || entry.mtimeMs !== file.mtime.getTime();
+    });
+
+    for (let offset = 0; offset < stale.length; offset += READ_CONCURRENCY) {
+      await Promise.all(
+        stale.slice(offset, offset + READ_CONCURRENCY).map(async file => {
+          try {
+            const content = await fs.readFile(file.absolutePath, 'utf-8');
+            this.index.set(file.relativePath, {
+              note: parseNote(file.relativePath, content, file),
+              size: file.size,
+              mtimeMs: file.mtime.getTime()
+            });
+            this.backlinksDirty = true;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+              console.error(`Failed to read note ${file.relativePath}: ${describeError(error)}`);
+            }
+            present.delete(file.relativePath);
           }
+        })
+      );
+    }
+
+    for (const relativePath of this.index.keys()) {
+      if (!present.has(relativePath)) {
+        this.index.delete(relativePath);
+        this.backlinksDirty = true;
+      }
+    }
+  }
+
+  /**
+   * Read one note from disk and put it in the index.
+   */
+  private async readNote(relativePath: string): Promise<Note> {
+    const fullPath = await resolveVaultPathStrict(this.root, relativePath, this.pathOptions);
+
+    let content: string;
+    let stats;
+    try {
+      content = await fs.readFile(fullPath, 'utf-8');
+      stats = await fs.stat(fullPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // The note is gone; make sure the index agrees.
+        if (this.index.delete(relativePath)) {
+          this.backlinksDirty = true;
         }
+        throw new Error(`Note not found: ${relativePath}`, { cause: error });
+      }
+      throw error;
+    }
+
+    const note = parseNote(relativePath, content, stats);
+    const entry = this.index.get(relativePath);
+    if (!entry || entry.size !== stats.size || entry.mtimeMs !== stats.mtime.getTime()) {
+      this.index.set(relativePath, { note, size: stats.size, mtimeMs: stats.mtime.getTime() });
+      this.backlinksDirty = true;
+      return note;
+    }
+
+    return entry.note;
+  }
+
+  /**
+   * Map a path onto the spelling the vault already uses for that note.
+   *
+   * Vaults usually live on case-insensitive file systems, where `notes/Plan.md`
+   * and `Notes/plan.md` are one file; treating them as two would index the
+   * same note twice.
+   */
+  private canonicalPath(relativePath: string): string {
+    if (this.index.has(relativePath)) {
+      return relativePath;
+    }
+
+    const wanted = relativePath.toLowerCase();
+    for (const key of this.index.keys()) {
+      if (key.toLowerCase() === wanted) {
+        return key;
       }
     }
 
-    return backlinks;
+    return relativePath;
   }
 
-  private async handleFileChange(filePath: string): Promise<void> {
-    try {
-      const relativePath = path.relative(this.config.path!, filePath);
-      const content = await fs.readFile(filePath, 'utf-8');
-      const stats = await fs.stat(filePath);
-
-      const note = parseNote(relativePath, content, stats);
-      note.backlinks = this.getBacklinks(relativePath);
-
-      this.notesCache.set(relativePath, note);
-    } catch (error) {
-      console.error(`Failed to handle file change for ${filePath}:`, error);
+  private ensureBacklinks(): void {
+    if (!this.backlinksDirty) {
+      return;
     }
-  }
-
-  private handleFileDelete(filePath: string): void {
-    const relativePath = path.relative(this.config.path!, filePath);
-    this.notesCache.delete(relativePath);
+    assignBacklinks(Array.from(this.index.values(), entry => entry.note));
+    this.backlinksDirty = false;
   }
 }

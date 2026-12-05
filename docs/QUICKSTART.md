@@ -2,21 +2,30 @@
 
 ## Installation
 
-1. Install dependencies:
+Requires Node.js 22.13 or newer. There is nothing else to install: `npx` downloads the server the first time it is used.
+
 ```bash
-npm install
+npx -y mcp-server-obsidian --version
 ```
 
-2. Build the project:
-```bash
-npm run build
-```
+To work on the server itself, see [From source](#from-source) below.
 
 ## Configuration
 
-### Option 1: Using a Config File
+### Option 1: Environment Variables
 
-Create `obsidian-mcp.json` in the project root:
+One vault needs no file:
+
+```bash
+export OBSIDIAN_VAULT_PATH="/path/to/your/vault"
+export OBSIDIAN_VAULT_NAME="my-vault"   # optional
+```
+
+Set `OBSIDIAN_READ_ONLY=true` to let the assistant read the vault without being able to change anything.
+
+### Option 2: Using a Config File
+
+For several vaults or any other option, create `~/.obsidian-mcp.json`:
 
 ```json
 {
@@ -30,22 +39,16 @@ Create `obsidian-mcp.json` in the project root:
 }
 ```
 
-### Option 2: Using Environment Variables
+The file is found at `~/.obsidian-mcp.json` or as `obsidian-mcp.json` in the directory the server is started from. To use a file somewhere else, start the server with `--config /path/to/file.json` or set `OBSIDIAN_MCP_CONFIG`. A configuration file takes precedence over the environment variables.
 
-```bash
-export OBSIDIAN_VAULT_PATH="/path/to/your/vault"
-export OBSIDIAN_VAULT_NAME="my-vault"
-```
+Add `"readOnly": true` to a vault to let the assistant read it without being able to change anything.
 
 ## Running the Server
 
-```bash
-npm start
-```
+An MCP client starts the server by itself (next section). To try it by hand:
 
-Or directly:
 ```bash
-node dist/index.js
+npx -y mcp-server-obsidian
 ```
 
 The server will output initialization messages to stderr and wait for MCP protocol messages on stdin/stdout.
@@ -58,8 +61,8 @@ Add to your Claude Desktop MCP configuration (`~/Library/Application Support/Cla
 {
   "mcpServers": {
     "obsidian": {
-      "command": "node",
-      "args": ["/absolute/path/to/obsidian-mcp/dist/index.js"],
+      "command": "npx",
+      "args": ["-y", "mcp-server-obsidian"],
       "env": {
         "OBSIDIAN_VAULT_PATH": "/path/to/your/vault",
         "OBSIDIAN_VAULT_NAME": "my-vault"
@@ -73,6 +76,7 @@ Add to your Claude Desktop MCP configuration (`~/Library/Application Support/Cla
 
 Once connected, you can use these tools:
 
+- `list_vaults` - List the configured vaults
 - `get_note` - Get a specific note
 - `search_notes` - Search notes by query, tags, or folder
 - `create_note` - Create a new note
@@ -85,6 +89,9 @@ Once connected, you can use these tools:
 - `get_related_notes` - Find related notes
 - `analyze_graph` - Analyze graph structure
 - `suggest_links` - Suggest potential links
+- `find_path` - Find how two notes are connected
+
+Plus canvas, Dataview, template and periodic-note tools; see the [full list](README.md#available-mcp-tools).
 
 ## Example Prompts
 
@@ -100,7 +107,7 @@ Once configured with Claude Desktop, you can ask:
 
 ### Using Remote Vaults
 
-For remote vaults (requires Obsidian Local REST API plugin):
+For remote vaults (requires your own sync server; see [Vault Types](VAULT_TYPES.md#the-remote-vault-rest-contract) for the API it has to provide):
 
 ```json
 {
@@ -108,13 +115,15 @@ For remote vaults (requires Obsidian Local REST API plugin):
     {
       "name": "remote-vault",
       "type": "remote",
-      "url": "http://localhost:27124",
+      "url": "https://your-sync-server.com/api",
       "apiKey": "your-api-key",
       "syncInterval": 60000
     }
   ]
 }
 ```
+
+The Obsidian Local REST API plugin is not a remote vault server. Point a `local` vault at the folder instead.
 
 ### Multiple Vaults
 
@@ -140,23 +149,37 @@ You can configure multiple vaults:
 When using tools, specify which vault:
 - `vault: "personal"` or `vault: "work"`
 
+With a single vault the `vault` argument can be left out.
+
 ## Troubleshooting
 
 ### Server won't start
 - Check that your vault path exists and is accessible
-- Verify Node.js version is 18 or higher
-- Run `npm run build` to ensure compilation succeeded
+- Verify Node.js version is 22.13 or higher
+- When running from source, run `npm run build` to ensure compilation succeeded
+- Read the message on stderr: an invalid config file is reported with the file name and the setting that is wrong
 
 ### No notes found
+- Ask for `list_vaults`: it shows each configured vault and why one could not be opened
 - Verify the vault path is correct
 - Ensure there are `.md` files in the vault
-- Check stderr output for error messages
+- Check stderr output for error messages; "No configuration found" means no config file was found in any of the places above
 
 ### Permission errors
 - Ensure the vault directory has read/write permissions
 - On Unix systems, check with `ls -la /path/to/vault`
 
-## Development
+## From source
+
+```bash
+git clone https://github.com/bazylhorsey/mcp-server-obsidian.git
+cd mcp-server-obsidian
+npm install
+npm run build
+node dist/index.js
+```
+
+In an MCP client, use `"command": "node"` with `"args": ["/absolute/path/to/mcp-server-obsidian/dist/index.js"]`. An `obsidian-mcp.json` in the project root (next to `dist/`) is found automatically.
 
 Watch mode for development:
 ```bash
@@ -168,5 +191,5 @@ This will automatically recompile when you make changes.
 ## Next Steps
 
 - See [README.md](README.md) for full documentation
-- Check [obsidian-mcp.example.json](obsidian-mcp.example.json) for configuration examples
+- Check [obsidian-mcp.example.json](../obsidian-mcp.example.json) for configuration examples
 - Explore the source code in `src/` for customization

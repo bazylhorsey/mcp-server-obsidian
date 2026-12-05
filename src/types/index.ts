@@ -15,6 +15,8 @@ export interface Note {
   backlinks?: Link[];
   createdAt?: Date;
   modifiedAt?: Date;
+  /** Set when the note has a frontmatter block that is not valid YAML. */
+  frontmatterError?: string;
 }
 
 /**
@@ -25,6 +27,8 @@ export interface Link {
   target: string;
   type: 'internal' | 'embed' | 'external';
   text?: string;
+  /** Heading or block reference after `#`, e.g. `Heading` in [[Note#Heading]]. */
+  subpath?: string;
 }
 
 /**
@@ -37,6 +41,22 @@ export interface VaultConfig {
   url?: string;
   apiKey?: string;
   syncInterval?: number;
+  /** Refuse every tool that would create, change or delete something. */
+  readOnly?: boolean;
+  /**
+   * Local vaults: follow symbolic links that lead outside the vault folder.
+   * Off by default.
+   */
+  allowSymlinksOutsideVault?: boolean;
+  /**
+   * Local vaults: minimum time between checks of the vault folder for
+   * changes made by other programs, in milliseconds. Defaults to 1000.
+   */
+  rescanIntervalMs?: number;
+  /** Per-vault override of the top-level `periodicNotes` settings. */
+  periodicNotes?: PeriodicNotesConfigInput;
+  /** Per-vault override of the top-level `templates` settings. */
+  templates?: TemplatesConfigInput;
 }
 
 /**
@@ -56,7 +76,11 @@ export interface SearchOptions {
 export interface GraphNode {
   id: string;
   title: string;
-  type: 'note' | 'tag' | 'folder';
+  /**
+   * `unresolved` is a link target that does not exist (yet); `attachment` is
+   * a linked or embedded file that is not a note.
+   */
+  type: 'note' | 'tag' | 'folder' | 'unresolved' | 'attachment';
   metadata?: Record<string, any>;
 }
 
@@ -94,9 +118,13 @@ export interface VaultStats {
   noteCount: number;
   totalWords: number;
   totalLinks: number;
-  tags: Map<string, number>;
+  /** Tag -> number of notes using it. A plain object so that it survives JSON. */
+  tags: Record<string, number>;
   lastModified?: Date;
 }
+
+import type { PeriodicNotesConfigInput } from './periodic.js';
+import type { TemplatesConfigInput } from './template.js';
 
 // Re-export canvas types
 export * from './canvas.js';

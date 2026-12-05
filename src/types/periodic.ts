@@ -11,6 +11,20 @@ export interface PeriodicNoteConfig {
   format: string; // Date format for filename
 }
 
+/**
+ * Per-period settings as they may appear in a config file. `template` is the
+ * documented key; `templatePath` is accepted as well.
+ */
+export interface PeriodicNoteConfigInput {
+  enabled?: boolean;
+  folder?: string;
+  format?: string;
+  template?: string;
+  templatePath?: string;
+}
+
+export type PeriodicNotesConfigInput = Partial<Record<PeriodicNoteType, PeriodicNoteConfigInput>>;
+
 export interface PeriodicNotesSettings {
   daily: PeriodicNoteConfig;
   weekly: PeriodicNoteConfig;
@@ -20,7 +34,8 @@ export interface PeriodicNotesSettings {
 
 export interface PeriodicNoteInfo {
   type: PeriodicNoteType;
-  date: Date;
+  /** First day of the period as a local calendar date, `YYYY-MM-DD`. */
+  date: string;
   path: string;
   title: string;
   exists: boolean;
@@ -43,7 +58,9 @@ export const DEFAULT_PERIODIC_NOTES_SETTINGS: PeriodicNotesSettings = {
   weekly: {
     enabled: true,
     folder: 'Weekly Notes',
-    format: 'YYYY-[W]WW',
+    // ISO week-numbering year, not the calendar year: the week of
+    // 2025-12-29 is 2026-W01.
+    format: 'GGGG-[W]WW',
   },
   monthly: {
     enabled: true,

@@ -26,10 +26,23 @@ export interface TemplateConfig {
   timeFormat?: string;
 }
 
+/**
+ * Template settings as they may appear in a config file.
+ */
+export interface TemplatesConfigInput {
+  folder?: string;
+  dateFormat?: string;
+  timeFormat?: string;
+}
+
 export interface TemplateRenderOptions {
   variables?: Record<string, any>;
   targetPath?: string;
   frontmatter?: Record<string, any>;
+  /** The day the date variables describe. Defaults to today. */
+  date?: Date;
+  /** Template settings for this vault, overriding what Obsidian has. */
+  settings?: TemplatesConfigInput;
 }
 
 export interface TemplateRenderResult {

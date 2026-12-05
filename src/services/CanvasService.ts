@@ -12,10 +12,12 @@ import type {
   CanvasFileNode,
   CanvasTextNode,
   CanvasLinkNode,
-  CanvasGroupNode,
-  CANVAS_COLORS
+  CanvasGroupNode
 } from '../types/canvas.js';
 import type { VaultOperationResult } from '../types/index.js';
+import { describeError, pathExists, walkVault, withFileLock } from '../utils/fs.js';
+import { normalizeCanvasPath, resolveInVault, vaultRootPath } from '../utils/paths.js';
+import type { VaultRoot } from '../utils/paths.js';
 
 export interface CreateNodeOptions {
   id?: string;
@@ -23,7 +25,8 @@ export interface CreateNodeOptions {
   y: number;
   width: number;
   height: number;
-  color?: keyof typeof CANVAS_COLORS;
+  /** Preset `"1"`-`"6"` or a hex colour such as `"#ff0000"`. */
+  color?: string;
 }
 
 export interface CreateFileNodeOptions extends CreateNodeOptions {
@@ -53,25 +56,47 @@ export interface CreateEdgeOptions {
   toNode: string;
   toSide?: 'top' | 'right' | 'bottom' | 'left';
   toEnd?: 'none' | 'arrow';
-  color?: keyof typeof CANVAS_COLORS;
+  /** Preset `"1"`-`"6"` or a hex colour such as `"#ff0000"`. */
+  color?: string;
   label?: string;
+}
+
+const COLOR_RE = /^(?:[1-6]|#[0-9a-f]{6})$/i;
+
+function assertColor(color: string | undefined): void {
+  if (color !== undefined && !COLOR_RE.test(color)) {
+    throw new Error(`Invalid color "${color}": use a preset "1"-"6" or a hex colour like "#ff0000"`);
+  }
+}
+
+function assertGeometry(options: CreateNodeOptions): void {
+  for (const key of ['x', 'y', 'width', 'height'] as const) {
+    if (typeof options[key] !== 'number' || !Number.isFinite(options[key])) {
+      throw new Error(`Node "${key}" must be a number`);
+    }
+  }
+}
+
+function assertText(value: unknown, what: string): asserts value is string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new Error(`${what} is required`);
+  }
 }
 
 export class CanvasService {
   /**
    * Read and parse a canvas file
    */
-  async readCanvas(vaultPath: string, canvasPath: string): Promise<VaultOperationResult<CanvasData>> {
+  async readCanvas(vaultPath: VaultRoot, canvasPath: string): Promise<VaultOperationResult<CanvasData>> {
     try {
-      const fullPath = path.join(vaultPath, canvasPath);
-      const content = await fs.readFile(fullPath, 'utf-8');
-      const data: CanvasData = JSON.parse(content);
+      const fullPath = await this.resolve(vaultPath, canvasPath);
+      const data = await this.load(fullPath);
 
       return { success: true, data };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to read canvas: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to read canvas: ${describeError(error, canvasPath)}`
       };
     }
   }
@@ -80,163 +105,131 @@ export class CanvasService {
    * Write canvas data to file
    */
   async writeCanvas(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string,
     data: CanvasData
   ): Promise<VaultOperationResult<void>> {
     try {
-      const fullPath = path.join(vaultPath, canvasPath);
-
-      // Ensure directory exists
-      await fs.mkdir(path.dirname(fullPath), { recursive: true });
-
-      // Write JSON with formatting
-      const content = JSON.stringify(data, null, 2);
-      await fs.writeFile(fullPath, content, 'utf-8');
+      const fullPath = await this.resolve(vaultPath, canvasPath);
+      await withFileLock(fullPath, () => this.save(fullPath, data));
 
       return { success: true };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to write canvas: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to write canvas: ${describeError(error, canvasPath)}`
       };
     }
   }
 
   /**
-   * Create a new empty canvas
+   * Create a new empty canvas. Fails if the canvas already exists.
    */
-  async createCanvas(vaultPath: string, canvasPath: string): Promise<VaultOperationResult<CanvasData>> {
-    const emptyCanvas: CanvasData = {
-      nodes: [],
-      edges: []
-    };
+  async createCanvas(vaultPath: VaultRoot, canvasPath: string): Promise<VaultOperationResult<CanvasData>> {
+    try {
+      const fullPath = await this.resolve(vaultPath, canvasPath);
+      const emptyCanvas: CanvasData = {
+        nodes: [],
+        edges: []
+      };
 
-    const result = await this.writeCanvas(vaultPath, canvasPath, emptyCanvas);
-    if (!result.success) {
-      return { success: false, error: result.error };
+      await withFileLock(fullPath, async () => {
+        if (await pathExists(fullPath)) {
+          throw new Error(`Canvas already exists: ${normalizeCanvasPath(canvasPath)}`);
+        }
+        await this.save(fullPath, emptyCanvas);
+      });
+
+      return { success: true, data: emptyCanvas };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to create canvas: ${describeError(error, canvasPath)}`
+      };
     }
-
-    return { success: true, data: emptyCanvas };
   }
 
   /**
    * Add a file node to canvas
    */
   async addFileNode(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string,
     options: CreateFileNodeOptions
   ): Promise<VaultOperationResult<CanvasFileNode>> {
-    const canvasResult = await this.readCanvas(vaultPath, canvasPath);
-    if (!canvasResult.success || !canvasResult.data) {
-      return { success: false, error: canvasResult.error };
-    }
-
-    const node: CanvasFileNode = {
-      id: options.id || this.generateId(),
-      type: 'file',
-      file: options.file,
-      subpath: options.subpath,
-      x: options.x,
-      y: options.y,
-      width: options.width,
-      height: options.height,
-      color: options.color
-    };
-
-    canvasResult.data.nodes.push(node);
-
-    const writeResult = await this.writeCanvas(vaultPath, canvasPath, canvasResult.data);
-    if (!writeResult.success) {
-      return { success: false, error: writeResult.error };
-    }
-
-    return { success: true, data: node };
+    return this.addNode(vaultPath, canvasPath, options, () => {
+      assertText(options.file, 'File path (file)');
+      return {
+        id: options.id || this.generateId(),
+        type: 'file',
+        file: options.file,
+        subpath: options.subpath,
+        x: options.x,
+        y: options.y,
+        width: options.width,
+        height: options.height,
+        color: options.color
+      };
+    });
   }
 
   /**
    * Add a text node to canvas
    */
   async addTextNode(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string,
     options: CreateTextNodeOptions
   ): Promise<VaultOperationResult<CanvasTextNode>> {
-    const canvasResult = await this.readCanvas(vaultPath, canvasPath);
-    if (!canvasResult.success || !canvasResult.data) {
-      return { success: false, error: canvasResult.error };
-    }
-
-    const node: CanvasTextNode = {
-      id: options.id || this.generateId(),
-      type: 'text',
-      text: options.text,
-      x: options.x,
-      y: options.y,
-      width: options.width,
-      height: options.height,
-      color: options.color
-    };
-
-    canvasResult.data.nodes.push(node);
-
-    const writeResult = await this.writeCanvas(vaultPath, canvasPath, canvasResult.data);
-    if (!writeResult.success) {
-      return { success: false, error: writeResult.error };
-    }
-
-    return { success: true, data: node };
+    return this.addNode(vaultPath, canvasPath, options, () => {
+      if (typeof options.text !== 'string') {
+        throw new Error('Text content (text) is required');
+      }
+      return {
+        id: options.id || this.generateId(),
+        type: 'text',
+        text: options.text,
+        x: options.x,
+        y: options.y,
+        width: options.width,
+        height: options.height,
+        color: options.color
+      };
+    });
   }
 
   /**
    * Add a link node to canvas
    */
   async addLinkNode(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string,
     options: CreateLinkNodeOptions
   ): Promise<VaultOperationResult<CanvasLinkNode>> {
-    const canvasResult = await this.readCanvas(vaultPath, canvasPath);
-    if (!canvasResult.success || !canvasResult.data) {
-      return { success: false, error: canvasResult.error };
-    }
-
-    const node: CanvasLinkNode = {
-      id: options.id || this.generateId(),
-      type: 'link',
-      url: options.url,
-      x: options.x,
-      y: options.y,
-      width: options.width,
-      height: options.height,
-      color: options.color
-    };
-
-    canvasResult.data.nodes.push(node);
-
-    const writeResult = await this.writeCanvas(vaultPath, canvasPath, canvasResult.data);
-    if (!writeResult.success) {
-      return { success: false, error: writeResult.error };
-    }
-
-    return { success: true, data: node };
+    return this.addNode(vaultPath, canvasPath, options, () => {
+      assertText(options.url, 'URL (url)');
+      return {
+        id: options.id || this.generateId(),
+        type: 'link',
+        url: options.url,
+        x: options.x,
+        y: options.y,
+        width: options.width,
+        height: options.height,
+        color: options.color
+      };
+    });
   }
 
   /**
    * Add a group node to canvas
    */
   async addGroupNode(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string,
     options: CreateGroupNodeOptions
   ): Promise<VaultOperationResult<CanvasGroupNode>> {
-    const canvasResult = await this.readCanvas(vaultPath, canvasPath);
-    if (!canvasResult.success || !canvasResult.data) {
-      return { success: false, error: canvasResult.error };
-    }
-
-    const node: CanvasGroupNode = {
+    return this.addNode(vaultPath, canvasPath, options, () => ({
       id: options.id || this.generateId(),
       type: 'group',
       label: options.label,
@@ -247,100 +240,119 @@ export class CanvasService {
       width: options.width,
       height: options.height,
       color: options.color
-    };
-
-    canvasResult.data.nodes.push(node);
-
-    const writeResult = await this.writeCanvas(vaultPath, canvasPath, canvasResult.data);
-    if (!writeResult.success) {
-      return { success: false, error: writeResult.error };
-    }
-
-    return { success: true, data: node };
+    }));
   }
 
   /**
    * Add an edge to canvas
    */
   async addEdge(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string,
     options: CreateEdgeOptions
   ): Promise<VaultOperationResult<CanvasEdge>> {
-    const canvasResult = await this.readCanvas(vaultPath, canvasPath);
-    if (!canvasResult.success || !canvasResult.data) {
-      return { success: false, error: canvasResult.error };
+    try {
+      const edge = await this.mutate(vaultPath, canvasPath, (data) => {
+        assertColor(options.color);
+
+        // An edge to a node that is not on the canvas cannot be drawn.
+        for (const nodeId of [options.fromNode, options.toNode]) {
+          if (!data.nodes.some(node => node.id === nodeId)) {
+            throw new Error(`Node not found in canvas: ${nodeId}`);
+          }
+        }
+        if (options.id && data.edges.some(existing => existing.id === options.id)) {
+          throw new Error(`Edge id already in use: ${options.id}`);
+        }
+
+        const created: CanvasEdge = {
+          id: options.id || this.generateId(),
+          fromNode: options.fromNode,
+          fromSide: options.fromSide || 'right',
+          fromEnd: options.fromEnd,
+          toNode: options.toNode,
+          toSide: options.toSide || 'left',
+          toEnd: options.toEnd || 'arrow',
+          color: options.color,
+          label: options.label
+        };
+
+        data.edges.push(created);
+        return created;
+      });
+
+      return { success: true, data: edge };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to add canvas edge: ${describeError(error, canvasPath)}`
+      };
     }
-
-    const edge: CanvasEdge = {
-      id: options.id || this.generateId(),
-      fromNode: options.fromNode,
-      fromSide: options.fromSide || 'right',
-      fromEnd: options.fromEnd,
-      toNode: options.toNode,
-      toSide: options.toSide || 'left',
-      toEnd: options.toEnd || 'arrow',
-      color: options.color,
-      label: options.label
-    };
-
-    canvasResult.data.edges.push(edge);
-
-    const writeResult = await this.writeCanvas(vaultPath, canvasPath, canvasResult.data);
-    if (!writeResult.success) {
-      return { success: false, error: writeResult.error };
-    }
-
-    return { success: true, data: edge };
   }
 
   /**
-   * Delete a node from canvas
+   * Delete a node from canvas, together with the edges attached to it
    */
   async deleteNode(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string,
     nodeId: string
   ): Promise<VaultOperationResult<void>> {
-    const canvasResult = await this.readCanvas(vaultPath, canvasPath);
-    if (!canvasResult.success || !canvasResult.data) {
-      return { success: false, error: canvasResult.error };
+    try {
+      await this.mutate(vaultPath, canvasPath, (data) => {
+        if (!data.nodes.some(node => node.id === nodeId)) {
+          throw new Error(`Node not found in canvas: ${nodeId}`);
+        }
+
+        // Remove node
+        data.nodes = data.nodes.filter(n => n.id !== nodeId);
+
+        // Remove edges connected to this node
+        data.edges = data.edges.filter(
+          e => e.fromNode !== nodeId && e.toNode !== nodeId
+        );
+      });
+
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to delete canvas node: ${describeError(error, canvasPath)}`
+      };
     }
-
-    // Remove node
-    canvasResult.data.nodes = canvasResult.data.nodes.filter(n => n.id !== nodeId);
-
-    // Remove edges connected to this node
-    canvasResult.data.edges = canvasResult.data.edges.filter(
-      e => e.fromNode !== nodeId && e.toNode !== nodeId
-    );
-
-    return await this.writeCanvas(vaultPath, canvasPath, canvasResult.data);
   }
 
   /**
    * Delete an edge from canvas
    */
   async deleteEdge(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string,
     edgeId: string
   ): Promise<VaultOperationResult<void>> {
-    const canvasResult = await this.readCanvas(vaultPath, canvasPath);
-    if (!canvasResult.success || !canvasResult.data) {
-      return { success: false, error: canvasResult.error };
+    try {
+      await this.mutate(vaultPath, canvasPath, (data) => {
+        if (!data.edges.some(edge => edge.id === edgeId)) {
+          throw new Error(`Edge not found in canvas: ${edgeId}`);
+        }
+
+        data.edges = data.edges.filter(e => e.id !== edgeId);
+      });
+
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to delete canvas edge: ${describeError(error, canvasPath)}`
+      };
     }
-
-    canvasResult.data.edges = canvasResult.data.edges.filter(e => e.id !== edgeId);
-
-    return await this.writeCanvas(vaultPath, canvasPath, canvasResult.data);
   }
 
   /**
    * Get canvas as a graph structure
    */
   async getCanvasGraph(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     canvasPath: string
   ): Promise<VaultOperationResult<{ nodes: CanvasNode[]; edges: CanvasEdge[] }>> {
     const canvasResult = await this.readCanvas(vaultPath, canvasPath);
@@ -360,19 +372,99 @@ export class CanvasService {
   /**
    * List all canvas files in vault
    */
-  async listCanvasFiles(vaultPath: string): Promise<VaultOperationResult<string[]>> {
+  async listCanvasFiles(vaultPath: VaultRoot): Promise<VaultOperationResult<string[]>> {
     try {
-      const { glob } = await import('glob');
-      const pattern = path.join(vaultPath, '**/*.canvas');
-      const files = await glob(pattern, { ignore: '**/node_modules/**' });
+      const files = await walkVault(vaultRootPath(vaultPath), {
+        extensions: ['.canvas'],
+        allowSymlinkEscape: typeof vaultPath === 'string' ? false : vaultPath.allowSymlinkEscape
+      });
 
-      const relativePaths = files.map(f => path.relative(vaultPath, f));
-
-      return { success: true, data: relativePaths };
+      return { success: true, data: files.map(file => file.relativePath) };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to list canvas files: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to list canvas files: ${describeError(error)}`
+      };
+    }
+  }
+
+  // Private helper methods
+
+  private resolve(vaultPath: VaultRoot, canvasPath: string): Promise<string> {
+    return resolveInVault(vaultPath, normalizeCanvasPath(canvasPath));
+  }
+
+  private async load(fullPath: string): Promise<CanvasData> {
+    const content = await fs.readFile(fullPath, 'utf-8');
+
+    // Obsidian creates a new canvas as an empty file or `{}`.
+    const parsed: unknown = content.trim().length === 0 ? {} : JSON.parse(content);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Canvas file does not contain a JSON object');
+    }
+
+    const data = parsed as Partial<CanvasData>;
+    return {
+      ...data,
+      nodes: Array.isArray(data.nodes) ? data.nodes : [],
+      edges: Array.isArray(data.edges) ? data.edges : []
+    };
+  }
+
+  private async save(fullPath: string, data: CanvasData): Promise<void> {
+    // Ensure directory exists
+    await fs.mkdir(path.dirname(fullPath), { recursive: true });
+
+    // Tab-indented JSON, the way Obsidian writes canvases itself
+    await fs.writeFile(fullPath, JSON.stringify(data, null, '\t'), 'utf-8');
+  }
+
+  /**
+   * Read a canvas, change it and write it back as one step.
+   *
+   * Several tool calls against the same canvas are common (a client adding
+   * five nodes at once); without the lock each would start from the same
+   * file and all but the last would be lost.
+   */
+  private async mutate<T>(
+    vaultPath: VaultRoot,
+    canvasPath: string,
+    change: (data: CanvasData) => T
+  ): Promise<T> {
+    const fullPath = await this.resolve(vaultPath, canvasPath);
+
+    return withFileLock(fullPath, async () => {
+      const data = await this.load(fullPath);
+      const result = change(data);
+      await this.save(fullPath, data);
+      return result;
+    });
+  }
+
+  private async addNode<N extends CanvasNode>(
+    vaultPath: VaultRoot,
+    canvasPath: string,
+    options: CreateNodeOptions,
+    build: () => N
+  ): Promise<VaultOperationResult<N>> {
+    try {
+      const node = await this.mutate(vaultPath, canvasPath, (data) => {
+        assertGeometry(options);
+        assertColor(options.color);
+        if (options.id && data.nodes.some(existing => existing.id === options.id)) {
+          throw new Error(`Node id already in use: ${options.id}`);
+        }
+
+        const created = build();
+        data.nodes.push(created);
+        return created;
+      });
+
+      return { success: true, data: node };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to add canvas node: ${describeError(error, canvasPath)}`
       };
     }
   }

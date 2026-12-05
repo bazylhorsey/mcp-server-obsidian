@@ -1,8 +1,23 @@
-# Obsidian MCP Server
+# mcp-server-obsidian
 
-[![Tests](https://github.com/YOUR_USERNAME/obsidian-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/YOUR_USERNAME/obsidian-mcp/actions/workflows/test.yml)
+[![Tests](https://github.com/bazylhorsey/mcp-server-obsidian/actions/workflows/test.yml/badge.svg)](https://github.com/bazylhorsey/mcp-server-obsidian/actions/workflows/test.yml)
+[![npm](https://img.shields.io/npm/v/mcp-server-obsidian)](https://www.npmjs.com/package/mcp-server-obsidian)
 
-A comprehensive Model Context Protocol (MCP) server for [Obsidian](https://obsidian.md/) that provides powerful vault access, knowledge graph analysis, and advanced integration features.
+A Model Context Protocol (MCP) server for [Obsidian](https://obsidian.md/) vaults: notes, search, knowledge graph analysis, canvas, Dataview-style queries, templates and periodic notes. It reads the vault folder directly, so it needs no plugin and works whether or not Obsidian is running.
+
+```json
+{
+  "mcpServers": {
+    "obsidian": {
+      "command": "npx",
+      "args": ["-y", "mcp-server-obsidian"],
+      "env": { "OBSIDIAN_VAULT_PATH": "/path/to/your/vault" }
+    }
+  }
+}
+```
+
+This is an independent community project. It is not affiliated with or endorsed by Obsidian. It was called `obsidian-mcp-server` before version 2.0.0; links to the old repository name redirect here.
 
 ## 📚 Documentation
 
@@ -10,14 +25,16 @@ A comprehensive Model Context Protocol (MCP) server for [Obsidian](https://obsid
 - **[Claude Desktop Setup](./CLAUDE_DESKTOP_SETUP.md)** - Connect to Claude Desktop
 - **[Vault Types Explained](./VAULT_TYPES.md)** - Understanding local/remote/API configurations
 - **[Testing Guide](./TESTING.md)** - Running tests and contributing
-- **[API Documentation](./README.md#available-tools)** - Complete tool reference
+- **[API Documentation](./README.md#available-mcp-tools)** - Complete tool reference
+- **[Changelog](../CHANGELOG.md)** - What changed in each release
+- **[Security Policy](../SECURITY.md)** - Reporting a vulnerability
 
 ## Features
 
 ### 🗂️ Multi-Vault Support
-- **Local Vaults**: Direct file system access with real-time file watching
-- **Remote Vaults**: HTTP/REST API integration with automatic sync
-- Seamless switching between multiple vaults
+- **Local Vaults**: Direct file system access; changes made in Obsidian or by a sync tool are picked up automatically
+- **Remote Vaults**: HTTP/REST API integration with a self-hosted server, with periodic sync
+- Seamless switching between multiple vaults, each optionally read-only
 
 ### 🔗 Knowledge Graph
 - Build and analyze complete knowledge graphs from your notes
@@ -28,14 +45,15 @@ A comprehensive Model Context Protocol (MCP) server for [Obsidian](https://obsid
 
 ### 🔍 Advanced Search
 - Full-text search across all notes
-- Filter by tags, folders, and metadata
-- Server-side and client-side search strategies
+- Filter by tags (including nested tags) and folders
+- Server-side search for remote vaults that offer it, client-side otherwise
 
 ### 📝 Note Operations
 - Read, create, update, and delete notes
 - Parse Obsidian-flavored markdown with frontmatter
 - Extract and track internal links, embeds, and tags
-- Automatic backlink generation
+- Automatic backlink generation, resolving links the way Obsidian does (`[[Plan]]` finds `Projects/Plan.md`)
+- Creating a note never silently replaces an existing one; updating a note keeps its frontmatter
 
 ### 📊 Analytics
 - Vault statistics (note count, word count, link count)
@@ -46,23 +64,23 @@ A comprehensive Model Context Protocol (MCP) server for [Obsidian](https://obsid
 - Optional integration with community "Local REST API" plugin
 - Open notes directly in Obsidian app
 - Execute Obsidian commands
-- Create daily notes
+- See which note is currently open
 - Access to Obsidian URI protocol
-- **Note:** Requires plugin installation and app running locally
+- **Note:** Requires plugin installation and app running locally. Everything else works without the Obsidian app.
 
 ### 🎨 Canvas Support
 - Read and manipulate Obsidian Canvas files
 - Create and edit canvas nodes (file, text, link, group)
 - Manage canvas edges and connections
-- Full graph visualization support
+- Safe under concurrent edits: several tool calls against one canvas do not overwrite each other
 - Programmatic canvas generation
 
 ### 📊 Dataview Queries
 - SQL-like querying over your notes
 - Filter by frontmatter metadata and inline fields
 - Sort and group results
-- Field selection and aggregation
-- Support for complex WHERE clauses
+- Field selection
+- Multiple WHERE conditions, with numbers and dates compared as numbers and dates
 - Extract metadata from notes (frontmatter + inline fields)
 
 ### 📝 Template System
@@ -80,7 +98,7 @@ A comprehensive Model Context Protocol (MCP) server for [Obsidian](https://obsid
 - Custom templates for each note type
 - Date range calculations
 - List and query periodic notes
-- Configurable folder structure and formats
+- Configurable folder structure and formats; daily notes follow Obsidian's own Daily notes settings when nothing is configured
 
 ## Architecture
 
@@ -120,18 +138,51 @@ The server is built with a clean, modular architecture:
 - **Adapter Pattern**: Abstract `BaseConnector` interface allows seamless switching between local and remote vaults
 - **Service Layer**: Separates business logic (knowledge graph) from data access
 - **Configuration Management**: Flexible config from files, environment, or defaults
-- **Real-time Updates**: File watchers for local vaults, periodic sync for remote
+- **Always current**: Local vaults are re-checked against the folder (file size and modification time) before answering; remote vaults sync periodically
 
 ## Installation
 
+Requires Node.js 22.13 or newer. There is nothing to install by hand: an MCP client starts the server with `npx`, which downloads it on first use.
+
+```json
+{
+  "mcpServers": {
+    "obsidian": {
+      "command": "npx",
+      "args": ["-y", "mcp-server-obsidian"],
+      "env": {
+        "OBSIDIAN_VAULT_PATH": "/path/to/your/vault"
+      }
+    }
+  }
+}
+```
+
+With Claude Code:
+
 ```bash
+claude mcp add obsidian -e OBSIDIAN_VAULT_PATH=/path/to/your/vault -- npx -y mcp-server-obsidian
+```
+
+See [Claude Desktop Setup](./CLAUDE_DESKTOP_SETUP.md) for a walk-through. To install the `mcp-server-obsidian` command instead of using `npx`:
+
+```bash
+npm install -g mcp-server-obsidian
+```
+
+### From source
+
+```bash
+git clone https://github.com/bazylhorsey/mcp-server-obsidian.git
+cd mcp-server-obsidian
 npm install
 npm run build
+node dist/index.js --help
 ```
 
 ## Configuration
 
-Create a `obsidian-mcp.json` configuration file:
+One local vault needs no file: set `OBSIDIAN_VAULT_PATH` as shown above. For several vaults or any other option, create an `obsidian-mcp.json` configuration file, for example at `~/.obsidian-mcp.json`:
 
 ```json
 {
@@ -150,34 +201,59 @@ Create a `obsidian-mcp.json` configuration file:
     }
   ],
   "obsidianApi": {
-    "restApiUrl": "http://localhost:27124",
+    "restApiUrl": "http://127.0.0.1:27123",
     "apiKey": "your-api-key",
     "vaultName": "my-local-vault"
-  },
-  "server": {
-    "name": "obsidian-mcp-server",
-    "version": "1.0.0"
   }
 }
 ```
+
+### Where the configuration is read from
+
+The first of these that exists is used:
+
+1. the file given with `--config <file>`
+2. the file named by the `OBSIDIAN_MCP_CONFIG` environment variable
+3. `obsidian-mcp.json` in the current working directory
+4. `obsidian-mcp.json` next to the server (the folder that contains `dist/`; useful when running from source)
+5. `~/.obsidian-mcp.json`
+6. the environment variables below
+
+MCP clients such as Claude Desktop start the server from a working directory of their own, so option 1, 2 or 5 is the reliable choice there (option 4 too when running from source).
+
+A configuration file that exists but is invalid stops the server with an explanation; it is never skipped in favour of the next location.
+
+### Vault options
+
+| Option | Vaults | Meaning |
+|---|---|---|
+| `name` | all | Name used in the `vault` argument of every tool. Must be unique. |
+| `type` | all | `"local"` or `"remote"`. |
+| `path` | local | Vault folder. `~` is expanded; a relative path is relative to the config file. |
+| `url`, `apiKey` | remote | Base URL of the sync server and its bearer token. |
+| `syncInterval` | remote | Milliseconds between re-reads of the remote vault. |
+| `readOnly` | all | `true` refuses every tool that would create, change or delete something. |
+| `allowSymlinksOutsideVault` | local | `true` follows symbolic links that lead out of the vault folder. Off by default. |
+| `rescanIntervalMs` | local | Minimum time between checks of the folder for outside changes. Default `1000`. |
+| `periodicNotes`, `templates` | local | Per-vault versions of the top-level sections of the same name. |
 
 ### Vault Types Explained
 
 **Local Vault (`type: "local"`)**
 - Direct filesystem access to your Obsidian vault folder
-- Fastest performance, real-time file watching
+- Fastest performance, always reflects what is on disk
 - Use this for vaults stored on your computer or mounted network drives
+- Does not need Obsidian: any folder of Markdown files works, including [Foam](https://foambubble.github.io/) workspaces
 
 **Remote Vault (`type: "remote"`)**
 - Connects to a self-hosted sync server via HTTP/REST API
 - For vaults hosted on your own cloud infrastructure (not Obsidian's sync service)
-- Examples: Custom REST API, CouchDB, WebDAV wrapper, etc.
-- Requires you to implement or use a compatible sync server
+- Requires a server that implements the small REST contract described in [Vault Types Explained](./VAULT_TYPES.md#the-remote-vault-rest-contract)
 
 **Obsidian API (Optional)**
 - Only needed if you want to control the Obsidian desktop app
 - Requires the "Local REST API" community plugin in Obsidian
-- Enables: Opening notes in app, executing commands, accessing app features
+- Enables: Opening notes in app, executing commands, reading the active note
 - NOT used for reading/writing vault content (use local/remote vaults for that)
 
 ### Configuration via Environment Variables
@@ -188,6 +264,7 @@ Alternatively, use environment variables:
 # Local vault
 export OBSIDIAN_VAULT_PATH="/path/to/vault"
 export OBSIDIAN_VAULT_NAME="my-vault"
+export OBSIDIAN_READ_ONLY="true"   # optional
 
 # Remote vault
 export OBSIDIAN_REMOTE_URL="https://your-sync-server.com/api"
@@ -196,7 +273,7 @@ export OBSIDIAN_REMOTE_API_KEY="your-key"
 export OBSIDIAN_SYNC_INTERVAL="60000"
 
 # Obsidian API (optional)
-export OBSIDIAN_API_URL="http://localhost:27124"
+export OBSIDIAN_API_URL="http://127.0.0.1:27123"
 export OBSIDIAN_API_KEY="your-key"
 ```
 
@@ -241,7 +318,8 @@ Note: iCloud/Dropbox sync is handled by the cloud service itself - just point to
     {
       "name": "work",
       "type": "local",
-      "path": "/home/user/Documents/WorkVault"
+      "path": "/home/user/Documents/WorkVault",
+      "readOnly": true
     }
   ]
 }
@@ -267,28 +345,32 @@ Note: Requires you to implement or deploy a compatible REST API server.
 
 ### Start the Server
 
-```bash
-npm start
-```
-
-Or use the binary:
+An MCP client normally starts the server for you. To run it by hand:
 
 ```bash
-node dist/index.js
+OBSIDIAN_VAULT_PATH=/path/to/your/vault npx -y mcp-server-obsidian
+npx -y mcp-server-obsidian --config /path/to/obsidian-mcp.json
 ```
+
+From source, `npm start` or `node dist/index.js` does the same.
+
+`npx -y mcp-server-obsidian --help` lists the options. The server speaks MCP on stdin/stdout and logs to stderr; it exits when the client disconnects.
 
 ### Available MCP Tools
 
-The server exposes the following tools through the MCP protocol:
+The server exposes the following tools through the MCP protocol. Every tool takes a `vault` argument; it may be omitted when only one vault is configured.
 
 #### Note Operations
 - `get_note` - Retrieve a note by path
 - `search_notes` - Search notes with filters
-- `create_note` - Create a new note
-- `update_note` - Update existing note
-- `delete_note` - Delete a note
+- `create_note` - Create a new note (fails if it exists, unless `overwrite` is set)
+- `update_note` - Replace the content of an existing note, keeping its frontmatter unless a new one is given
+- `delete_note` - Delete a note permanently
+
+Note paths are relative to the vault and may omit `.md`.
 
 #### Vault Information
+- `list_vaults` - List the configured vaults and their status
 - `get_vault_stats` - Get vault statistics
 - `list_tags` - List all tags
 - `list_folders` - List all folders
@@ -298,6 +380,7 @@ The server exposes the following tools through the MCP protocol:
 - `get_related_notes` - Find related notes
 - `analyze_graph` - Analyze graph structure
 - `suggest_links` - Suggest potential links
+- `find_path` - Find the shortest chain of links between two notes
 
 #### Canvas Operations
 - `get_canvas` - Read a canvas file
@@ -326,6 +409,16 @@ The server exposes the following tools through the MCP protocol:
 - `get_periodic_note_info` - Get info about a periodic note
 - `list_periodic_notes` - List periodic notes in a date range
 
+#### Obsidian App (only when `obsidianApi` is configured)
+- `open_in_obsidian` - Open a note in the Obsidian app
+- `get_active_note` - Get the note currently open in Obsidian
+- `list_obsidian_commands` - List command palette commands
+- `execute_obsidian_command` - Run a command palette command
+
+Canvas, template and periodic-note tools work on files and need a local vault.
+
+A tool that fails reports an MCP tool error (`isError`) with `{"error": "..."}`; a tool that succeeds returns its result as JSON.
+
 ### MCP Resources
 
 All notes are exposed as resources with URIs:
@@ -333,13 +426,16 @@ All notes are exposed as resources with URIs:
 obsidian://{vault-name}/{note-path}
 ```
 
+Vault names and paths are percent-encoded, so `My Vault/Daily Notes/2024-01-15.md` is `obsidian://My%20Vault/Daily%20Notes/2024-01-15.md`.
+
 ## Development
 
 ### Project Structure
 
 ```
 src/
-├── index.ts                      # Main MCP server
+├── index.ts                      # Command-line entry point
+├── server.ts                     # MCP server: tools and resources
 ├── types/                        # TypeScript type definitions
 │   ├── index.ts                 # Core types
 │   ├── canvas.ts                # Canvas types
@@ -359,8 +455,15 @@ src/
 ├── api/                          # External API integrations
 │   └── ObsidianAPI.ts
 └── utils/                        # Utilities
-    ├── config.ts
-    └── markdown.ts
+    ├── config.ts                # Configuration loading and validation
+    ├── paths.ts                 # Vault path safety
+    ├── frontmatter.ts           # YAML frontmatter
+    ├── markdown.ts              # Links, tags, note parsing
+    ├── links.ts                 # Link resolution and backlinks
+    ├── date.ts                  # Calendar dates and formats
+    ├── fs.ts                    # Vault walking, file locks
+    ├── http.ts                  # HTTP client
+    └── errors.ts
 ```
 
 ### Build
@@ -375,13 +478,35 @@ npm run build
 npm run watch
 ```
 
+### Checks
+
+```bash
+npm run lint          # ESLint
+npm run typecheck     # TypeScript, sources and tests
+npm test              # Jest
+npm run check         # all of the above, with coverage, plus a build
+```
+
+### Releasing
+
+1. Set the version in `package.json` (`npm version X.Y.Z --no-git-tag-version`) and in `server.json`, and add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`.
+2. Commit.
+3. Run `npm run release` (or `scripts/release.sh`). It runs the checks, pushes the branch, publishes the package to npm, tags the version and creates the GitHub release with the notes from `CHANGELOG.md`.
+
+`scripts/release.sh --help` lists its options; `--dry-run` shows what it would do without changing anything. It needs `gh` and `npm` to be logged in (`gh auth login`, `npm login`), and it can be run again after a failure: steps that already happened are skipped.
+
+To list a release in the [MCP Registry](https://registry.modelcontextprotocol.io) once it is on npm, publish `server.json` with the registry's own tool: `mcp-publisher login github`, then `mcp-publisher publish`.
+
 ## Integration with Obsidian
 
 For advanced features, install the [Obsidian Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api) plugin:
 
 1. Install the plugin from Obsidian Community Plugins
 2. Enable the plugin and note the API key
-3. Configure the `obsidianApi` section in your config
+3. Either turn on the plugin's plain HTTP server (port 27123) and use `http://127.0.0.1:27123`, or use `https://127.0.0.1:27124` and make Node.js trust the plugin's certificate by setting `NODE_EXTRA_CA_CERTS` to the certificate file downloaded from the plugin settings
+4. Configure the `obsidianApi` section in your config
+
+With only `vaultName` set (no `restApiUrl`), `open_in_obsidian` returns an `obsidian://` link instead of opening the note itself.
 
 ## Use Cases
 
@@ -412,29 +537,29 @@ Obsidian Canvas is a powerful visual workspace. This server provides full progra
 **Example: Create a visual mind map**
 ```typescript
 // Create a new canvas
-await mcp.callTool('create_canvas', { canvasPath: 'diagrams/mindmap.canvas' });
+await mcp.callTool('create_canvas', { path: 'diagrams/mindmap.canvas' });
 
-// Add nodes
-await mcp.callTool('add_canvas_node', {
+// Add nodes; each call returns the new node, including its id
+const idea = await mcp.callTool('add_canvas_node', {
   canvasPath: 'diagrams/mindmap.canvas',
   nodeType: 'file',
   file: 'notes/central-idea.md',
   x: 0, y: 0, width: 400, height: 200
 });
 
-await mcp.callTool('add_canvas_node', {
+const concept = await mcp.callTool('add_canvas_node', {
   canvasPath: 'diagrams/mindmap.canvas',
   nodeType: 'text',
   text: '# Key Concept',
   x: 500, y: 0, width: 300, height: 150,
-  color: '1'  // Red
+  color: '1'  // Red; "#rrggbb" also works
 });
 
-// Connect nodes with edges
+// Connect nodes with edges, using the ids returned above
 await mcp.callTool('add_canvas_edge', {
   canvasPath: 'diagrams/mindmap.canvas',
-  fromNode: 'node-id-1',
-  toNode: 'node-id-2',
+  fromNode: '<id of the first node>',
+  toNode: '<id of the second node>',
   label: 'relates to'
 });
 ```
@@ -446,36 +571,36 @@ Query your notes like a database with SQL-like syntax:
 **Example: Find recent project notes**
 ```typescript
 await mcp.callTool('dataview_query', {
-  query: {
-    from: '#project',
-    where: [
-      { field: 'status', operator: 'eq', value: 'active' },
-      { field: 'modified', operator: 'gte', value: '2024-01-01' }
-    ],
-    sort: [{ field: 'modified', direction: 'desc' }],
-    limit: 10
-  }
+  from: '#project',
+  where: [
+    { field: 'status', operator: 'eq', value: 'active' },
+    { field: 'modified', operator: 'gte', value: '2024-01-01' }
+  ],
+  sort: [{ field: 'modified', direction: 'desc' }],
+  limit: 10
 });
 ```
 
-**Example: Group notes by tag**
+**Example: Group notes by status**
 ```typescript
 await mcp.callTool('dataview_query', {
-  query: {
-    from: 'projects/',
-    groupBy: 'status',
-    select: ['title', 'modified', 'tags']
-  }
+  from: 'projects/',
+  groupBy: 'status',
+  select: ['modified', 'tags']
 });
 ```
+
+Each result row is the note's `path` and `title` plus its metadata fields. Besides frontmatter and inline fields, every note has `path`, `title`, `tags`, `aliases`, `created` and `modified`.
+
+A date in a filter is a calendar day in the server's time zone. Compared with a time of day it stands for the whole day: `modified` `eq` `2024-01-15` matches every note changed on 15 January, and `lte` includes that day. Give a time (`2024-01-15T14:30`) to compare to the minute.
 
 **Example: Get metadata from inline fields**
 ```typescript
 // Note content: "Status:: In Progress\nPriority:: High"
 const metadata = await mcp.callTool('get_note_metadata', {
-  notePath: 'projects/my-project.md'
+  path: 'projects/my-project.md'
 });
-// Returns: { status: 'In Progress', priority: 'High', ... }
+// Returns: { Status: 'In Progress', Priority: 'High', ... }
 ```
 
 ### Template System
@@ -532,6 +657,20 @@ await mcp.callTool('create_from_template', {
 - `{{week}}` - Week number (01-53)
 - `{{title}}`, `{{filename}}`, `{{folder}}` - File context
 
+Formats use [Moment.js tokens](https://momentjs.com/docs/#/displaying/format/), as in Obsidian: `{{date:dddd, MMMM Do}}`, `{{time:HH:mm:ss}}`. Text in `[square brackets]` is literal.
+
+The templates folder and the default formats of `{{date}}` and `{{time}}` are taken from the vault's own Templates plugin settings, or from a `templates` section in the config:
+
+```json
+{
+  "templates": {
+    "folder": "Templates",
+    "dateFormat": "YYYY-MM-DD",
+    "timeFormat": "HH:mm"
+  }
+}
+```
+
 ### Periodic Notes
 
 Automatically create and organize daily, weekly, monthly, and yearly notes:
@@ -565,8 +704,10 @@ await mcp.callTool('list_periodic_notes', {
 });
 ```
 
+Dates are calendar days in the server's time zone: `2024-01-15` is 15 January wherever the server runs.
+
 **Configuration:**
-Periodic notes can be configured with custom folders, formats, and templates:
+Periodic notes can be configured with custom folders, formats, and templates, for all vaults at the top level of the config or per vault inside a vault entry:
 ```json
 {
   "periodicNotes": {
@@ -577,20 +718,22 @@ Periodic notes can be configured with custom folders, formats, and templates:
     },
     "weekly": {
       "folder": "Journal/Weekly",
-      "format": "YYYY-[W]WW"
+      "format": "GGGG-[W]WW"
     }
   }
 }
 ```
 
+Defaults: `Daily Notes/YYYY-MM-DD`, `Weekly Notes/GGGG-[W]WW`, `Monthly Notes/YYYY-MM`, `Yearly Notes/YYYY`. When daily notes are not configured here and the vault has Obsidian's Daily notes plugin set up, its folder, format and template are used. Week numbers follow ISO 8601; `GGGG` is the year the week belongs to, so the week of 29 December 2025 is `2026-W01`. The locale-dependent tokens `ww` and `gggg` (the default of the Periodic Notes plugin) are treated as `WW` and `GGGG`, so weeks always start on Monday.
+
 ## Technical Highlights
 
 ### Markdown Parsing
 - Full support for Obsidian-flavored markdown
-- Frontmatter extraction (YAML)
-- Internal link parsing (`[[link]]`, `[[link|alias]]`)
+- Frontmatter extraction (YAML, parsed as data only)
+- Internal link parsing (`[[link]]`, `[[link|alias]]`, `[[link#heading]]`, relative `[text](note.md)`)
 - Embed detection (`![[embed]]`)
-- Tag extraction (`#tag`, `#nested/tag`)
+- Tag extraction (`#tag`, `#nested/tag`), ignoring code blocks, headings in links and URL fragments
 - Inline field parsing (`key:: value` pattern)
 
 ### Canvas Operations
@@ -625,31 +768,36 @@ Periodic notes can be configured with custom folders, formats, and templates:
 - Flexible date format patterns
 
 ### Link Resolution
-- Smart link resolution (title-based and path-based)
+- Smart link resolution (file name, path and title based)
 - Automatic backlink generation
 - Bidirectional link tracking
 
 ### Performance
-- Efficient caching strategies
-- File watching for instant updates
-- Lazy loading and pagination support
+- Notes are indexed in memory; only files whose size or modification time changed are read again
+- Folder checks are spaced out (`rescanIntervalMs`)
 
 ## Security Considerations
 
-- Local vaults: Requires file system access to vault directory
+- **Vault boundary**: every path a tool receives is resolved inside the selected vault. Absolute paths, `..` segments and symbolic links that lead out of the vault are refused (the latter unless the vault sets `allowSymlinksOutsideVault`).
+- **File types**: note tools only touch `.md` files and canvas tools only `.canvas` files, whatever path they are given.
+- **Read-only mode**: `"readOnly": true` on a vault disables every tool that changes it.
+- **Frontmatter is data**: YAML is parsed with a data-only schema; nothing in a note is ever executed.
+- **No silent overwrites**: creating a note, a canvas or a note from a template fails if the target exists.
+- **`delete_note` is permanent**: the file is removed, not moved to a trash folder.
+- **Obsidian app tools**: `execute_obsidian_command` can do anything the command palette can. It exists only when `obsidianApi` is configured.
 - Remote vaults: Use HTTPS and secure API keys
 - API keys: Never commit to version control
-- File watching: Only monitors `.md` files
+
+To report a vulnerability, see the [Security Policy](../SECURITY.md).
 
 ## Requirements
 
-- Node.js 18 or higher
-- TypeScript 5.x
+- Node.js 22.13 or higher
 - Access to Obsidian vault(s)
 
 ## License
 
-MIT
+MIT. Obsidian is a trademark of its respective owner; this project is independent and not endorsed by it.
 
 ## Contributing
 
@@ -664,7 +812,7 @@ Contributions are welcome! Please feel free to submit issues and pull requests.
 ## Support
 
 For issues and questions:
-- GitHub Issues: [Create an issue](https://github.com/yourusername/obsidian-mcp/issues)
+- GitHub Issues: [Create an issue](https://github.com/bazylhorsey/mcp-server-obsidian/issues)
 - Documentation: See this README
 
 ---

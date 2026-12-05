@@ -25,3 +25,6 @@ quick-test.js
 demo.js
 test-server.js
 TEST_RESULTS.md
+
+# Package tarballs built by `npm pack` / the release script
+*.tgz

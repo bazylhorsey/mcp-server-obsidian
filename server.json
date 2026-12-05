@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.bazylhorsey/mcp-server-obsidian",
+  "description": "Obsidian vaults over MCP: notes, graph, canvas, queries. Reads the folder directly, no plugin.",
+  "repository": {
+    "url": "https://github.com/bazylhorsey/mcp-server-obsidian",
+    "source": "github"
+  },
+  "version": "2.0.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "mcp-server-obsidian",
+      "version": "2.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "description": "Absolute path of the vault folder to serve",
+          "isRequired": true,
+          "format": "filepath",
+          "isSecret": false,
+          "name": "OBSIDIAN_VAULT_PATH"
+        },
+        {
+          "description": "Name to give the vault (default: \"default\")",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "OBSIDIAN_VAULT_NAME"
+        },
+        {
+          "description": "Set to \"true\" to turn off every tool that changes the vault",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false,
+          "name": "OBSIDIAN_READ_ONLY"
+        }
+      ]
+    }
+  ]
+}

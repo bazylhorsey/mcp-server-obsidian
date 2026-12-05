@@ -3,25 +3,59 @@
  */
 
 import type { Note, KnowledgeGraph, GraphNode, GraphEdge } from '../types/index.js';
+import { LinkResolver, isAttachmentTarget } from '../utils/links.js';
+import { countWords } from '../utils/markdown.js';
 
 export interface GraphAnalysis {
   totalNodes: number;
   totalEdges: number;
+  /** Distinct note-to-note connections. */
+  totalLinks: number;
   mostConnectedNodes: Array<{ id: string; connections: number }>;
   orphanNotes: string[];
+  /** Groups of notes connected to each other, largest first. */
   clusters?: Array<string[]>;
+}
+
+export interface FindPathOptions {
+  /** Also walk links backwards, so a path exists whenever two notes are connected at all. */
+  followBacklinks?: boolean;
 }
 
 export class KnowledgeGraphService {
   private notes: Map<string, Note> = new Map();
+  private resolver: LinkResolver = new LinkResolver([]);
+  /** note path -> note paths it links to */
+  private outgoing: Map<string, Set<string>> = new Map();
+  /** note path -> note paths linking to it */
+  private incoming: Map<string, Set<string>> = new Map();
 
   /**
    * Update the knowledge graph with new notes
    */
   updateNotes(notes: Note[]): void {
     this.notes.clear();
+    this.outgoing.clear();
+    this.incoming.clear();
+
     for (const note of notes) {
       this.notes.set(note.path, note);
+      this.outgoing.set(note.path, new Set());
+      this.incoming.set(note.path, new Set());
+    }
+
+    this.resolver = new LinkResolver(notes);
+
+    // Connections are derived from the links themselves, so they are correct
+    // whether or not the connector filled in `backlinks`.
+    for (const note of notes) {
+      for (const link of note.links ?? []) {
+        const target = this.resolver.resolve(link.target, note.path);
+        if (target && target !== note.path && this.notes.has(target)) {
+          this.outgoing.get(note.path)!.add(target);
+          this.incoming.get(target)!.add(note.path);
+        }
+      }
     }
   }
 
@@ -33,6 +67,8 @@ export class KnowledgeGraphService {
     const edges: GraphEdge[] = [];
     const tagNodes = new Map<string, GraphNode>();
     const folderNodes = new Map<string, GraphNode>();
+    const danglingNodes = new Map<string, GraphNode>();
+    const linkEdges = new Map<string, GraphEdge>();
 
     // Create note nodes
     for (const note of this.notes.values()) {
@@ -42,7 +78,7 @@ export class KnowledgeGraphService {
         type: 'note',
         metadata: {
           tags: note.tags,
-          wordCount: note.content.length,
+          wordCount: countWords(note.content),
           linkCount: note.links?.length || 0
         }
       });
@@ -50,12 +86,39 @@ export class KnowledgeGraphService {
       // Create edges for note links
       if (note.links) {
         for (const link of note.links) {
-          edges.push({
-            source: note.path,
-            target: this.resolveNotePath(link.target),
-            type: link.type,
-            weight: 1
-          });
+          let target = this.resolver.resolve(link.target, note.path);
+
+          if (!target) {
+            // The link points at something that is not a note in this vault.
+            // Give it a node of its own so no edge is left hanging.
+            const attachment = isAttachmentTarget(link.target);
+            target = attachment ? link.target : this.resolveNotePath(link.target);
+            if (!danglingNodes.has(target)) {
+              const danglingNode: GraphNode = {
+                id: target,
+                title: target.split('/').pop()?.replace(/\.md$/i, '') ?? target,
+                type: attachment ? 'attachment' : 'unresolved'
+              };
+              danglingNodes.set(target, danglingNode);
+              nodes.push(danglingNode);
+            }
+          }
+
+          // Repeated links between the same two notes are one, heavier edge
+          const key = `${note.path}\u0000${target}\u0000${link.type}`;
+          const existing = linkEdges.get(key);
+          if (existing) {
+            existing.weight = (existing.weight ?? 1) + 1;
+          } else {
+            const edge: GraphEdge = {
+              source: note.path,
+              target,
+              type: link.type,
+              weight: 1
+            };
+            linkEdges.set(key, edge);
+            edges.push(edge);
+          }
         }
       }
 
@@ -110,41 +173,30 @@ export class KnowledgeGraphService {
    * Get notes related to a specific note
    */
   getRelatedNotes(notePath: string, maxDepth: number = 2): Note[] {
-    const related = new Set<string>();
-    const visited = new Set<string>();
+    const start = this.findNotePath(notePath);
+    if (!start) return [];
 
-    const traverse = (path: string, depth: number) => {
-      if (depth > maxDepth || visited.has(path)) {
-        return;
-      }
+    // Breadth-first, so every note is reached by its shortest route and
+    // nothing within `maxDepth` is missed.
+    const depths = new Map<string, number>([[start, 0]]);
+    const queue: string[] = [start];
 
-      visited.add(path);
-      const note = this.notes.get(path);
-      if (!note) return;
+    for (let head = 0; head < queue.length; head++) {
+      const current = queue[head];
+      const depth = depths.get(current)!;
+      if (depth >= maxDepth) continue;
 
-      if (depth > 0) {
-        related.add(path);
-      }
-
-      // Follow outgoing links
-      if (note.links) {
-        for (const link of note.links) {
-          const target = this.resolveNotePath(link.target);
-          traverse(target, depth + 1);
+      // Follow outgoing links and backlinks
+      for (const neighbour of this.neighbours(current)) {
+        if (!depths.has(neighbour)) {
+          depths.set(neighbour, depth + 1);
+          queue.push(neighbour);
         }
       }
+    }
 
-      // Follow backlinks
-      if (note.backlinks) {
-        for (const backlink of note.backlinks) {
-          traverse(backlink.source, depth + 1);
-        }
-      }
-    };
-
-    traverse(notePath, 0);
-
-    return Array.from(related)
+    return queue
+      .slice(1)
       .map(path => this.notes.get(path))
       .filter((note): note is Note => note !== undefined);
   }
@@ -152,33 +204,35 @@ export class KnowledgeGraphService {
   /**
    * Find the shortest path between two notes
    */
-  findPath(fromPath: string, toPath: string): string[] | null {
-    const queue: Array<{ path: string; route: string[] }> = [{ path: fromPath, route: [fromPath] }];
-    const visited = new Set<string>();
+  findPath(fromPath: string, toPath: string, options: FindPathOptions = {}): string[] | null {
+    const from = this.findNotePath(fromPath);
+    const to = this.findNotePath(toPath);
+    if (!from || !to) return null;
+    if (from === to) return [from];
 
-    while (queue.length > 0) {
-      const { path, route } = queue.shift()!;
+    const previous = new Map<string, string>();
+    const visited = new Set<string>([from]);
+    const queue: string[] = [from];
 
-      if (path === toPath) {
-        return route;
-      }
-
-      if (visited.has(path)) {
-        continue;
-      }
-
-      visited.add(path);
-      const note = this.notes.get(path);
-      if (!note) continue;
+    for (let head = 0; head < queue.length; head++) {
+      const current = queue[head];
+      const next = options.followBacklinks ? this.neighbours(current) : this.outgoing.get(current) ?? [];
 
       // Add linked notes to queue
-      if (note.links) {
-        for (const link of note.links) {
-          const target = this.resolveNotePath(link.target);
-          if (!visited.has(target)) {
-            queue.push({ path: target, route: [...route, target] });
+      for (const target of next) {
+        if (visited.has(target)) continue;
+        visited.add(target);
+        previous.set(target, current);
+
+        if (target === to) {
+          const route: string[] = [to];
+          for (let step = previous.get(to); step !== undefined; step = previous.get(step)) {
+            route.unshift(step);
           }
+          return route;
         }
+
+        queue.push(target);
       }
     }
 
@@ -191,10 +245,14 @@ export class KnowledgeGraphService {
   analyzeGraph(): GraphAnalysis {
     const connectionCounts = new Map<string, number>();
     const orphans: string[] = [];
+    let totalLinks = 0;
 
     for (const note of this.notes.values()) {
-      const linkCount = (note.links?.length || 0) + (note.backlinks?.length || 0);
+      const outgoing = this.outgoing.get(note.path)?.size ?? 0;
+      const incoming = this.incoming.get(note.path)?.size ?? 0;
+      const linkCount = outgoing + incoming;
       connectionCounts.set(note.path, linkCount);
+      totalLinks += outgoing;
 
       if (linkCount === 0) {
         orphans.push(note.path);
@@ -203,7 +261,7 @@ export class KnowledgeGraphService {
 
     // Sort by connection count
     const mostConnected = Array.from(connectionCounts.entries())
-      .sort((a, b) => b[1] - a[1])
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, 10)
       .map(([id, connections]) => ({ id, connections }));
 
@@ -212,8 +270,10 @@ export class KnowledgeGraphService {
     return {
       totalNodes: graph.nodes.filter(n => n.type === 'note').length,
       totalEdges: graph.edges.length,
+      totalLinks,
       mostConnectedNodes: mostConnected,
-      orphanNotes: orphans
+      orphanNotes: orphans.sort(),
+      clusters: this.findClusters()
     };
   }
 
@@ -256,15 +316,19 @@ export class KnowledgeGraphService {
    * Suggest related notes based on content similarity
    */
   suggestRelatedNotes(notePath: string, limit: number = 5): Array<{ path: string; score: number }> {
-    const note = this.notes.get(notePath);
+    const resolvedPath = this.findNotePath(notePath);
+    const note = resolvedPath ? this.notes.get(resolvedPath) : undefined;
     if (!note) return [];
 
     const scores = new Map<string, number>();
+    // A note that is already linked needs no suggestion.
+    const alreadyLinked = this.outgoing.get(note.path) ?? new Set<string>();
+    const isCandidate = (other: Note) => other.path !== note.path && !alreadyLinked.has(other.path);
 
     // Score based on shared tags
     if (note.tags) {
       for (const otherNote of this.notes.values()) {
-        if (otherNote.path === notePath) continue;
+        if (!isCandidate(otherNote)) continue;
 
         if (otherNote.tags) {
           const sharedTags = note.tags.filter(tag => otherNote.tags!.includes(tag));
@@ -276,11 +340,11 @@ export class KnowledgeGraphService {
     }
 
     // Score based on common words in title
-    const noteWords = new Set(note.title.toLowerCase().split(/\s+/));
+    const noteWords = new Set(String(note.title).toLowerCase().split(/\s+/));
     for (const otherNote of this.notes.values()) {
-      if (otherNote.path === notePath) continue;
+      if (!isCandidate(otherNote)) continue;
 
-      const otherWords = otherNote.title.toLowerCase().split(/\s+/);
+      const otherWords = String(otherNote.title).toLowerCase().split(/\s+/);
       const commonWords = otherWords.filter(word => noteWords.has(word) && word.length > 3);
 
       if (commonWords.length > 0) {
@@ -289,9 +353,9 @@ export class KnowledgeGraphService {
     }
 
     // Score based on folder proximity
-    const folder = this.getFolder(notePath);
+    const folder = this.getFolder(note.path);
     for (const otherNote of this.notes.values()) {
-      if (otherNote.path === notePath) continue;
+      if (!isCandidate(otherNote)) continue;
 
       if (this.getFolder(otherNote.path) === folder) {
         scores.set(otherNote.path, (scores.get(otherNote.path) || 0) + 3);
@@ -300,29 +364,61 @@ export class KnowledgeGraphService {
 
     return Array.from(scores.entries())
       .map(([path, score]) => ({ path, score }))
-      .sort((a, b) => b.score - a.score)
+      .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
       .slice(0, limit);
   }
 
   // Helper methods
 
-  private resolveNotePath(linkTarget: string): string {
-    // Remove .md extension if present
-    const normalized = linkTarget.endsWith('.md') ? linkTarget : `${linkTarget}.md`;
-
-    // Check if exact match exists
-    if (this.notes.has(normalized)) {
-      return normalized;
+  /**
+   * Accept a note path with or without `.md`, in any letter case.
+   */
+  private findNotePath(notePath: string): string | undefined {
+    if (this.notes.has(notePath)) {
+      return notePath;
     }
+    const resolved = this.resolver.resolve(notePath);
+    return resolved && this.notes.has(resolved) ? resolved : undefined;
+  }
 
-    // Try to find by title match
-    for (const [path, note] of this.notes.entries()) {
-      if (note.title === linkTarget || path.endsWith(`/${normalized}`)) {
-        return path;
+  private neighbours(notePath: string): Set<string> {
+    return new Set([...(this.outgoing.get(notePath) ?? []), ...(this.incoming.get(notePath) ?? [])]);
+  }
+
+  /**
+   * Connected groups of two or more notes, largest first.
+   */
+  private findClusters(): Array<string[]> {
+    const seen = new Set<string>();
+    const clusters: Array<string[]> = [];
+
+    for (const start of this.notes.keys()) {
+      if (seen.has(start)) continue;
+      seen.add(start);
+
+      const members: string[] = [start];
+      for (let head = 0; head < members.length; head++) {
+        for (const neighbour of this.neighbours(members[head])) {
+          if (!seen.has(neighbour)) {
+            seen.add(neighbour);
+            members.push(neighbour);
+          }
+        }
+      }
+
+      if (members.length > 1) {
+        clusters.push(members.sort());
       }
     }
 
-    return normalized;
+    return clusters.sort((a, b) => b.length - a.length || a[0].localeCompare(b[0]));
+  }
+
+  /**
+   * The id an unresolved link gets: the note it would create.
+   */
+  private resolveNotePath(linkTarget: string): string {
+    return linkTarget.toLowerCase().endsWith('.md') ? linkTarget : `${linkTarget}.md`;
   }
 
   private getFolder(path: string): string {

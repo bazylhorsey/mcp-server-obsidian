@@ -9,10 +9,22 @@ import type {
   TemplateConfig,
   TemplateRenderOptions,
   TemplateRenderResult,
+  TemplatesConfigInput,
   BuiltInVariables
 } from '../types/template.js';
 import type { VaultOperationResult } from '../types/index.js';
 import { parseMarkdown } from '../utils/markdown.js';
+import { mergeFrontmatter } from '../utils/frontmatter.js';
+import { WEEKDAY_NAMES, formatDate, isDate, isValidDate, parseLocalDate } from '../utils/date.js';
+import { describeError, walkVault } from '../utils/fs.js';
+import { ensureExtension, normalizeNotePath, normalizeVaultRelativePath, resolveInVault, vaultRootPath } from '../utils/paths.js';
+import type { VaultRoot } from '../utils/paths.js';
+
+const DATE_VALUE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/;
+
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
 
 export class TemplateService {
   private config: TemplateConfig;
@@ -26,51 +38,51 @@ export class TemplateService {
   }
 
   /**
+   * Template settings for a vault.
+   *
+   * Explicit settings win; otherwise the vault's own Templates plugin
+   * settings (`.obsidian/templates.json`) are used, so templates are found
+   * where Obsidian keeps them without any configuration here.
+   */
+  async getConfig(vaultPath: VaultRoot, settings?: TemplatesConfigInput): Promise<TemplateConfig> {
+    const obsidian = await this.readObsidianSettings(vaultPath);
+
+    return {
+      templatesFolder: nonEmpty(settings?.folder) ?? nonEmpty(obsidian.folder) ?? this.config.templatesFolder,
+      dateFormat: nonEmpty(settings?.dateFormat) ?? nonEmpty(obsidian.dateFormat) ?? this.config.dateFormat,
+      timeFormat: nonEmpty(settings?.timeFormat) ?? nonEmpty(obsidian.timeFormat) ?? this.config.timeFormat,
+    };
+  }
+
+  /**
    * List all templates in the templates folder
    */
-  async listTemplates(vaultPath: string): Promise<VaultOperationResult<Template[]>> {
+  async listTemplates(vaultPath: VaultRoot, settings?: TemplatesConfigInput): Promise<VaultOperationResult<Template[]>> {
     try {
-      const templatesPath = path.join(vaultPath, this.config.templatesFolder);
+      const config = await this.getConfig(vaultPath, settings);
+      const folder = normalizeVaultRelativePath(config.templatesFolder);
 
-      // Check if templates folder exists
-      try {
-        await fs.access(templatesPath);
-      } catch {
-        return { success: true, data: [] };
-      }
+      // Make sure the configured folder is inside the vault before walking it
+      await resolveInVault(vaultPath, folder);
 
-      const { glob } = await import('glob');
-      const pattern = path.join(templatesPath, '**/*.md');
-      const files = await glob(pattern);
+      const files = await walkVault(vaultRootPath(vaultPath), {
+        extensions: ['.md'],
+        subfolder: folder,
+        allowSymlinkEscape: typeof vaultPath === 'string' ? false : vaultPath.allowSymlinkEscape
+      });
 
       const templates: Template[] = [];
 
       for (const file of files) {
-        const content = await fs.readFile(file, 'utf-8');
-        const relativePath = path.relative(vaultPath, file);
-        const parsed = parseMarkdown(content);
-
-        const template: Template = {
-          name: path.basename(file, '.md'),
-          path: relativePath,
-          content,
-          tags: parsed.tags,
-          folder: path.dirname(relativePath),
-        };
-
-        // Extract template variables from frontmatter
-        if (parsed.frontmatter?.templateVariables) {
-          template.variables = parsed.frontmatter.templateVariables;
-        }
-
-        templates.push(template);
+        const content = await fs.readFile(file.absolutePath, 'utf-8');
+        templates.push(this.toTemplate(file.relativePath, content));
       }
 
       return { success: true, data: templates };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to list templates: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to list templates: ${describeError(error)}`
       };
     }
   }
@@ -78,29 +90,38 @@ export class TemplateService {
   /**
    * Get a specific template
    */
-  async getTemplate(vaultPath: string, templatePath: string): Promise<VaultOperationResult<Template>> {
+  async getTemplate(vaultPath: VaultRoot, templatePath: string, settings?: TemplatesConfigInput): Promise<VaultOperationResult<Template>> {
     try {
-      const fullPath = path.join(vaultPath, templatePath);
-      const content = await fs.readFile(fullPath, 'utf-8');
-      const parsed = parseMarkdown(content);
+      const relativePath = ensureExtension(normalizeVaultRelativePath(templatePath), '.md');
+      const fullPath = await resolveInVault(vaultPath, relativePath);
 
-      const template: Template = {
-        name: path.basename(templatePath, '.md'),
-        path: templatePath,
-        content,
-        tags: parsed.tags,
-        folder: path.dirname(templatePath),
-      };
+      let content: string;
+      let foundAt = relativePath;
+      try {
+        content = await fs.readFile(fullPath, 'utf-8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw error;
+        }
 
-      if (parsed.frontmatter?.templateVariables) {
-        template.variables = parsed.frontmatter.templateVariables;
+        // A bare template name is looked up in the templates folder.
+        const config = await this.getConfig(vaultPath, settings);
+        foundAt = `${normalizeVaultRelativePath(config.templatesFolder)}/${relativePath}`;
+        try {
+          content = await fs.readFile(await resolveInVault(vaultPath, foundAt), 'utf-8');
+        } catch (fallbackError) {
+          if ((fallbackError as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new Error(`Template not found: ${relativePath}`, { cause: fallbackError });
+          }
+          throw fallbackError;
+        }
       }
 
-      return { success: true, data: template };
+      return { success: true, data: this.toTemplate(foundAt, content) };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to get template: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to get template: ${describeError(error, templatePath)}`
       };
     }
   }
@@ -109,13 +130,13 @@ export class TemplateService {
    * Render a template with variable substitution
    */
   async renderTemplate(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     templatePath: string,
     options?: TemplateRenderOptions
   ): Promise<VaultOperationResult<TemplateRenderResult>> {
     try {
       // Get template
-      const templateResult = await this.getTemplate(vaultPath, templatePath);
+      const templateResult = await this.getTemplate(vaultPath, templatePath, options?.settings);
       if (!templateResult.success || !templateResult.data) {
         return { success: false, error: templateResult.error };
       }
@@ -123,8 +144,12 @@ export class TemplateService {
       const template = templateResult.data;
       let content = template.content;
 
+      const config = await this.getConfig(vaultPath, options?.settings);
+      const now = new Date();
+      const referenceDate = isValidDate(options?.date) ? options.date : now;
+
       // Build variables
-      const builtInVars = this.getBuiltInVariables(options?.targetPath);
+      const builtInVars = this.getBuiltInVariables(config, referenceDate, now, options?.targetPath);
       const customVars = options?.variables || {};
       const allVariables: Record<string, any> = {
         ...builtInVars,
@@ -132,7 +157,7 @@ export class TemplateService {
       };
 
       // Replace template variables
-      content = this.substituteVariables(content, allVariables);
+      content = this.substituteVariables(content, allVariables, customVars, referenceDate, now);
 
       // Add/update frontmatter if provided
       if (options?.frontmatter) {
@@ -149,71 +174,115 @@ export class TemplateService {
     } catch (error) {
       return {
         success: false,
-        error: `Failed to render template: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to render template: ${describeError(error, templatePath)}`
       };
     }
   }
 
   /**
-   * Create a note from a template
+   * Create a note from a template. Fails if the target note already exists.
    */
   async createFromTemplate(
-    vaultPath: string,
+    vaultPath: VaultRoot,
     templatePath: string,
     targetPath: string,
     options?: TemplateRenderOptions
   ): Promise<VaultOperationResult<string>> {
     try {
+      // Resolve the target first: nothing is read or rendered for a target
+      // that will be refused anyway.
+      const relativeTarget = normalizeNotePath(targetPath);
+      const fullTargetPath = await resolveInVault(vaultPath, relativeTarget);
+
       // Render template
       const renderResult = await this.renderTemplate(vaultPath, templatePath, {
         ...options,
-        targetPath,
+        targetPath: relativeTarget,
       });
 
       if (!renderResult.success || !renderResult.data) {
         return { success: false, error: renderResult.error };
       }
 
-      // Write to target path
-      const fullTargetPath = path.join(vaultPath, targetPath);
-
       // Ensure directory exists
       await fs.mkdir(path.dirname(fullTargetPath), { recursive: true });
 
-      // Write file
-      await fs.writeFile(fullTargetPath, renderResult.data.content, 'utf-8');
+      // Write file, never over an existing note
+      try {
+        await fs.writeFile(fullTargetPath, renderResult.data.content, { encoding: 'utf-8', flag: 'wx' });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new Error(`Note already exists: ${relativeTarget}`, { cause: error });
+        }
+        throw error;
+      }
 
-      return { success: true, data: targetPath };
+      return { success: true, data: relativeTarget };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to create from template: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to create from template: ${describeError(error, targetPath)}`
       };
+    }
+  }
+
+  // Private helper methods
+
+  private toTemplate(relativePath: string, content: string): Template {
+    const parsed = parseMarkdown(content);
+    const folder = relativePath.includes('/') ? relativePath.slice(0, relativePath.lastIndexOf('/')) : '.';
+
+    const template: Template = {
+      name: path.posix.basename(relativePath).replace(/\.md$/i, ''),
+      path: relativePath,
+      content,
+      tags: parsed.tags,
+      folder,
+    };
+
+    // Extract template variables from frontmatter
+    if (Array.isArray(parsed.frontmatter?.templateVariables)) {
+      template.variables = parsed.frontmatter.templateVariables;
+    }
+
+    return template;
+  }
+
+  private async readObsidianSettings(vaultPath: VaultRoot): Promise<TemplatesConfigInput> {
+    try {
+      const file = path.join(vaultRootPath(vaultPath), '.obsidian', 'templates.json');
+      const parsed: unknown = JSON.parse(await fs.readFile(file, 'utf-8'));
+      return parsed !== null && typeof parsed === 'object' ? (parsed as TemplatesConfigInput) : {};
+    } catch {
+      // No Templates plugin settings, or not readable: use the defaults.
+      return {};
     }
   }
 
   /**
    * Get built-in template variables
    */
-  private getBuiltInVariables(targetPath?: string): BuiltInVariables {
-    const now = new Date();
+  private getBuiltInVariables(config: TemplateConfig, date: Date, now: Date, targetPath?: string): BuiltInVariables {
+    const dateFormat = config.dateFormat || 'YYYY-MM-DD';
+    const timeFormat = config.timeFormat || 'HH:mm';
 
     const builtIn: BuiltInVariables = {
-      date: this.formatDate(now, 'YYYY-MM-DD'),
-      time: this.formatDate(now, 'HH:mm'),
-      datetime: this.formatDate(now, 'YYYY-MM-DD HH:mm'),
-      year: this.formatDate(now, 'YYYY'),
-      month: this.formatDate(now, 'MM'),
-      day: this.formatDate(now, 'DD'),
-      weekday: this.getWeekday(now),
-      week: String(this.getWeekNumber(now)),
+      date: formatDate(date, dateFormat),
+      time: formatDate(now, timeFormat),
+      datetime: `${formatDate(date, dateFormat)} ${formatDate(now, timeFormat)}`,
+      year: formatDate(date, 'YYYY'),
+      month: formatDate(date, 'MM'),
+      day: formatDate(date, 'DD'),
+      weekday: WEEKDAY_NAMES[date.getDay()],
+      week: formatDate(date, 'WW'),
     };
 
     // Add file-related variables if target path is provided
     if (targetPath) {
-      builtIn.filename = path.basename(targetPath, '.md');
+      const target = normalizeVaultRelativePath(targetPath);
+      builtIn.filename = path.posix.basename(target).replace(/\.md$/i, '');
       builtIn.title = builtIn.filename;
-      builtIn.folder = path.dirname(targetPath);
+      builtIn.folder = path.posix.dirname(target);
     }
 
     return builtIn;
@@ -223,27 +292,47 @@ export class TemplateService {
    * Substitute variables in content
    * Supports: {{variable}}, {{variable:format}}, {{variable|default}}
    */
-  private substituteVariables(content: string, variables: Record<string, any>): string {
-    // Replace {{variable}} or {{variable|default}} patterns
-    return content.replace(/\{\{([^}]+)\}\}/g, (match, expression) => {
-      expression = expression.trim();
+  private substituteVariables(
+    content: string,
+    variables: Record<string, any>,
+    customVariables: Record<string, any>,
+    referenceDate: Date,
+    now: Date
+  ): string {
+    return content.replace(/\{\{([^{}]+)\}\}/g, (match, rawExpression: string) => {
+      const expression = rawExpression.trim();
 
       // Handle default values: {{variable|default}}
-      const [varName, defaultValue] = expression.split('|').map((s: string) => s.trim());
+      const pipe = expression.indexOf('|');
+      const reference = (pipe === -1 ? expression : expression.slice(0, pipe)).trim();
+      const defaultValue = pipe === -1 ? undefined : expression.slice(pipe + 1).trim();
 
-      // Handle date formats: {{date:YYYY-MM-DD}}
-      const [actualVar, format] = varName.split(':').map((s: string) => s.trim());
+      // Handle date formats: {{date:YYYY-MM-DD}}. Only the first colon
+      // separates name from format; formats such as HH:mm contain more.
+      const colon = reference.indexOf(':');
+      const name = (colon === -1 ? reference : reference.slice(0, colon)).trim();
+      const format = colon === -1 ? undefined : reference.slice(colon + 1).trim();
 
-      let value = variables[actualVar];
+      let value = Object.hasOwn(variables, name) ? variables[name] : undefined;
 
       // Apply format if specified
-      if (format && value instanceof Date) {
-        value = this.formatDate(value, format);
-      } else if (format && typeof value === 'string') {
-        // Try to parse as date and format
-        const date = new Date(value);
-        if (!isNaN(date.getTime())) {
-          value = this.formatDate(date, format);
+      if (format) {
+        const isCustom = Object.hasOwn(customVariables, name);
+        if (!isCustom && (name === 'date' || name === 'datetime')) {
+          // Format the date itself, not its already formatted text.
+          value = formatDate(this.withTimeOf(referenceDate, now), format);
+        } else if (!isCustom && name === 'time') {
+          value = formatDate(now, format);
+        } else if (isDate(value)) {
+          value = isValidDate(value) ? formatDate(value, format) : undefined;
+        } else if (typeof value === 'string' && DATE_VALUE_RE.test(value.trim())) {
+          // A calendar date is parsed as that local day, so it never slips
+          // to the day before in time zones west of UTC.
+          try {
+            value = formatDate(parseLocalDate(value), format);
+          } catch {
+            // Not a real date after all; leave the text as it is.
+          }
         }
       }
 
@@ -252,95 +341,38 @@ export class TemplateService {
         return defaultValue !== undefined ? defaultValue : match;
       }
 
+      if (Array.isArray(value)) {
+        return value.join(', ');
+      }
+      if (isDate(value)) {
+        return isValidDate(value) ? formatDate(value, 'YYYY-MM-DD') : match;
+      }
+      if (typeof value === 'object') {
+        return JSON.stringify(value);
+      }
+
       return String(value);
     });
+  }
+
+  private withTimeOf(date: Date, time: Date): Date {
+    return new Date(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+      time.getHours(),
+      time.getMinutes(),
+      time.getSeconds(),
+      time.getMilliseconds()
+    );
   }
 
   /**
    * Add or update frontmatter in content
    */
   private addFrontmatter(content: string, frontmatter: Record<string, any>): string {
-    const parsed = parseMarkdown(content);
-
-    // Merge with existing frontmatter
-    const merged = {
-      ...parsed.frontmatter,
-      ...frontmatter,
-    };
-
-    // Generate YAML frontmatter
-    const yamlLines = ['---'];
-    for (const [key, value] of Object.entries(merged)) {
-      if (Array.isArray(value)) {
-        yamlLines.push(`${key}:`);
-        value.forEach(item => yamlLines.push(`  - ${item}`));
-      } else if (typeof value === 'object' && value !== null) {
-        yamlLines.push(`${key}: ${JSON.stringify(value)}`);
-      } else {
-        yamlLines.push(`${key}: ${value}`);
-      }
-    }
-    yamlLines.push('---');
-
-    // Remove existing frontmatter if present
-    let bodyContent = content;
-    if (content.startsWith('---')) {
-      const endIndex = content.indexOf('---', 3);
-      if (endIndex !== -1) {
-        bodyContent = content.slice(endIndex + 3).trim();
-      }
-    }
-
-    return yamlLines.join('\n') + '\n\n' + bodyContent;
-  }
-
-  /**
-   * Format date according to format string
-   */
-  private formatDate(date: Date, format: string): string {
-    const pad = (n: number) => String(n).padStart(2, '0');
-
-    const replacements: Record<string, string> = {
-      'YYYY': String(date.getFullYear()),
-      'YY': String(date.getFullYear()).slice(-2),
-      'MM': pad(date.getMonth() + 1),
-      'M': String(date.getMonth() + 1),
-      'DD': pad(date.getDate()),
-      'D': String(date.getDate()),
-      'HH': pad(date.getHours()),
-      'H': String(date.getHours()),
-      'mm': pad(date.getMinutes()),
-      'm': String(date.getMinutes()),
-      'ss': pad(date.getSeconds()),
-      's': String(date.getSeconds()),
-      'WW': pad(this.getWeekNumber(date)),
-      'W': String(this.getWeekNumber(date)),
-    };
-
-    let result = format;
-    for (const [token, value] of Object.entries(replacements)) {
-      result = result.replace(new RegExp(token, 'g'), value);
-    }
-
-    return result;
-  }
-
-  /**
-   * Get weekday name
-   */
-  private getWeekday(date: Date): string {
-    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    return days[date.getDay()];
-  }
-
-  /**
-   * Get ISO week number
-   */
-  private getWeekNumber(date: Date): number {
-    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-    const dayNum = d.getUTCDay() || 7;
-    d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-    return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+    // Merge into the template's own frontmatter; YAML quoting, nested values
+    // and existing formatting are handled by the frontmatter module.
+    return mergeFrontmatter(content, frontmatter);
   }
 }

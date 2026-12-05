@@ -1,17 +1,28 @@
 /**
  * Remote vault connector via HTTP/REST API
- * Connects to Obsidian Local REST API plugin or custom sync server
+ * Connects to a self-hosted sync server that implements the small REST
+ * contract described in docs/VAULT_TYPES.md.
  */
 
-import axios, { AxiosInstance } from 'axios';
 import { BaseConnector } from './BaseConnector.js';
-import { parseNote, serializeNote, countWords } from '../utils/markdown.js';
+import type { CreateNoteOptions } from './BaseConnector.js';
+import { parseNote } from '../utils/markdown.js';
+import { mergeFrontmatter, replaceBody, splitFrontmatter } from '../utils/frontmatter.js';
+import { assignBacklinks } from '../utils/links.js';
+import { errorMessage } from '../utils/errors.js';
+import { HttpClient, HttpError, encodePath } from '../utils/http.js';
+import { normalizeNotePath, resolveVaultPath } from '../utils/paths.js';
 import type { Note, SearchOptions, VaultOperationResult, VaultStats, VaultConfig } from '../types/index.js';
 
+function describe(error: unknown): string {
+  return errorMessage(error);
+}
+
 export class RemoteConnector extends BaseConnector {
-  private client: AxiosInstance;
+  private client: HttpClient;
   private notesCache: Map<string, Note> = new Map();
   private syncInterval?: NodeJS.Timeout;
+  private synced = false;
 
   constructor(config: VaultConfig) {
     super(config);
@@ -20,13 +31,10 @@ export class RemoteConnector extends BaseConnector {
       throw new Error('Remote vault URL is required');
     }
 
-    this.client = axios.create({
-      baseURL: config.url,
-      headers: {
-        'Authorization': config.apiKey ? `Bearer ${config.apiKey}` : undefined,
-        'Content-Type': 'application/json'
-      },
-      timeout: 10000
+    this.client = new HttpClient({
+      baseUrl: config.url,
+      apiKey: config.apiKey,
+      timeoutMs: 10000
     });
   }
 
@@ -41,45 +49,57 @@ export class RemoteConnector extends BaseConnector {
       // Setup periodic sync if configured
       if (this.config.syncInterval && this.config.syncInterval > 0) {
         this.syncInterval = setInterval(() => {
-          this.syncVault().catch(err => console.error('Sync error:', err));
+          this.syncVault().catch(err => console.error('Sync error:', describe(err)));
         }, this.config.syncInterval);
+        // A sync timer must not keep the process alive once the client is gone.
+        this.syncInterval.unref();
       }
 
       return { success: true };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to initialize remote vault: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to initialize remote vault: ${describe(error)}`
       };
     }
   }
 
-  async getNote(path: string): Promise<VaultOperationResult<Note>> {
+  async getNote(notePath: string): Promise<VaultOperationResult<Note>> {
     try {
-      // Try cache first
-      if (this.notesCache.has(path)) {
-        return { success: true, data: this.notesCache.get(path)! };
+      const path = this.normalizePath(notePath);
+
+      // The server is the source of truth; the cache only answers when the
+      // server cannot be reached.
+      let note: Note;
+      try {
+        note = await this.fetchNote(path);
+      } catch (error) {
+        const cached = this.notesCache.get(path);
+        if (cached && !(error instanceof HttpError)) {
+          return { success: true, data: cached };
+        }
+        if (error instanceof HttpError && error.status === 404) {
+          this.notesCache.delete(path);
+          throw new Error(`Note not found: ${path}`, { cause: error });
+        }
+        throw error;
       }
 
-      // Fetch from remote
-      const response = await this.client.get(`/vault/${encodeURIComponent(path)}`);
-      const content = response.data.content || response.data;
-
-      const note = parseNote(path, content);
       this.notesCache.set(path, note);
+      this.refreshBacklinks();
 
       return { success: true, data: note };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to get note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to get note: ${describe(error)}`
       };
     }
   }
 
   async getAllNotes(): Promise<VaultOperationResult<Note[]>> {
     try {
-      if (this.notesCache.size === 0) {
+      if (!this.synced) {
         await this.syncVault();
       }
 
@@ -87,7 +107,7 @@ export class RemoteConnector extends BaseConnector {
     } catch (error) {
       return {
         success: false,
-        error: `Failed to get all notes: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to get all notes: ${describe(error)}`
       };
     }
   }
@@ -97,7 +117,7 @@ export class RemoteConnector extends BaseConnector {
       // Try server-side search first
       try {
         const response = await this.client.post('/search', options);
-        if (response.data.notes) {
+        if (Array.isArray(response.data?.notes)) {
           return { success: true, data: response.data.notes };
         }
       } catch {
@@ -110,104 +130,93 @@ export class RemoteConnector extends BaseConnector {
         return allNotes;
       }
 
-      let results = allNotes.data;
-
-      if (options.folder) {
-        results = results.filter(note => note.path.startsWith(options.folder!));
-      }
-
-      if (options.tags && options.tags.length > 0) {
-        results = results.filter(note => {
-          if (!note.tags) return false;
-          return options.tags!.some(tag => note.tags!.includes(tag));
-        });
-      }
-
-      if (options.query) {
-        const query = options.query.toLowerCase();
-        results = results.filter(note => {
-          const inTitle = note.title.toLowerCase().includes(query);
-          const inContent = options.includeContent && note.content.toLowerCase().includes(query);
-          return inTitle || inContent;
-        });
-      }
-
-      if (options.limit && options.limit > 0) {
-        results = results.slice(0, options.limit);
-      }
-
-      return { success: true, data: results };
+      return { success: true, data: this.filterNotes(allNotes.data, options) };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to search notes: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to search notes: ${describe(error)}`
       };
     }
   }
 
-  async createNote(path: string, content: string, frontmatter?: Record<string, any>): Promise<VaultOperationResult<Note>> {
+  async createNote(notePath: string, content: string, frontmatter?: Record<string, any>, options: CreateNoteOptions = {}): Promise<VaultOperationResult<Note>> {
     try {
-      const note: Note = {
-        path,
-        title: frontmatter?.title || path.split('/').pop()?.replace('.md', '') || 'Untitled',
-        content,
-        frontmatter
-      };
+      this.assertWritable();
+      const path = this.normalizePath(notePath);
 
-      const serialized = serializeNote(note);
+      if (!options.overwrite && (await this.exists(path))) {
+        throw new Error(`Note already exists: ${path} (use update_note to change it)`);
+      }
 
-      await this.client.post(`/vault/${encodeURIComponent(path)}`, {
+      const serialized = frontmatter ? mergeFrontmatter(content, frontmatter) : content;
+
+      await this.client.post(`/vault/${encodePath(path)}`, {
         content: serialized
       });
 
-      const result = await this.getNote(path);
-      return result;
+      this.notesCache.delete(path);
+      return await this.getNote(path);
     } catch (error) {
       return {
         success: false,
-        error: `Failed to create note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to create note: ${describe(error)}`
       };
     }
   }
 
-  async updateNote(path: string, content: string, frontmatter?: Record<string, any>): Promise<VaultOperationResult<Note>> {
+  async updateNote(notePath: string, content: string, frontmatter?: Record<string, any>): Promise<VaultOperationResult<Note>> {
     try {
-      const note: Note = {
-        path,
-        title: frontmatter?.title || path.split('/').pop()?.replace('.md', '') || 'Untitled',
-        content,
-        frontmatter
-      };
+      this.assertWritable();
+      const path = this.normalizePath(notePath);
 
-      const serialized = serializeNote(note);
+      let serialized: string;
+      if (frontmatter !== undefined) {
+        serialized = mergeFrontmatter(content, frontmatter);
+      } else if (splitFrontmatter(content).hasFrontmatter) {
+        serialized = content;
+      } else {
+        // Body only: keep the frontmatter the note already has.
+        let existing: string;
+        try {
+          existing = await this.fetchRaw(path);
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 404) {
+            throw new Error(`Note not found: ${path} (use create_note to create it)`, { cause: error });
+          }
+          throw error;
+        }
+        serialized = replaceBody(existing, content);
+      }
 
-      await this.client.put(`/vault/${encodeURIComponent(path)}`, {
+      await this.client.put(`/vault/${encodePath(path)}`, {
         content: serialized
       });
 
       // Clear cache and refetch
       this.notesCache.delete(path);
-      const result = await this.getNote(path);
-
-      return result;
+      return await this.getNote(path);
     } catch (error) {
       return {
         success: false,
-        error: `Failed to update note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to update note: ${describe(error)}`
       };
     }
   }
 
-  async deleteNote(path: string): Promise<VaultOperationResult<void>> {
+  async deleteNote(notePath: string): Promise<VaultOperationResult<void>> {
     try {
-      await this.client.delete(`/vault/${encodeURIComponent(path)}`);
+      this.assertWritable();
+      const path = this.normalizePath(notePath);
+
+      await this.client.delete(`/vault/${encodePath(path)}`);
       this.notesCache.delete(path);
+      this.refreshBacklinks();
 
       return { success: true };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to delete note: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to delete note: ${describe(error)}`
       };
     }
   }
@@ -217,7 +226,7 @@ export class RemoteConnector extends BaseConnector {
       // Try server-side stats first
       try {
         const response = await this.client.get('/stats');
-        if (response.data) {
+        if (response.data && typeof response.data === 'object' && typeof response.data.noteCount === 'number') {
           return { success: true, data: response.data };
         }
       } catch {
@@ -230,37 +239,11 @@ export class RemoteConnector extends BaseConnector {
         return { success: false, error: 'Failed to get notes for stats' };
       }
 
-      const notes = allNotes.data;
-      const tags = new Map<string, number>();
-      let totalWords = 0;
-      let totalLinks = 0;
-
-      for (const note of notes) {
-        totalWords += countWords(note.content);
-
-        if (note.links) {
-          totalLinks += note.links.length;
-        }
-
-        if (note.tags) {
-          for (const tag of note.tags) {
-            tags.set(tag, (tags.get(tag) || 0) + 1);
-          }
-        }
-      }
-
-      const stats: VaultStats = {
-        noteCount: notes.length,
-        totalWords,
-        totalLinks,
-        tags
-      };
-
-      return { success: true, data: stats };
+      return { success: true, data: this.computeStats(allNotes.data) };
     } catch (error) {
       return {
         success: false,
-        error: `Failed to get stats: ${error instanceof Error ? error.message : String(error)}`
+        error: `Failed to get stats: ${describe(error)}`
       };
     }
   }
@@ -268,82 +251,118 @@ export class RemoteConnector extends BaseConnector {
   async listFolders(): Promise<VaultOperationResult<string[]>> {
     try {
       const response = await this.client.get('/folders');
-      return { success: true, data: response.data };
-    } catch (error) {
-      // Fallback to extracting from notes
-      const notes = await this.getAllNotes();
-      if (!notes.success || !notes.data) {
-        return { success: false, error: 'Failed to list folders' };
+      if (Array.isArray(response.data)) {
+        return { success: true, data: response.data };
       }
-
-      const folders = new Set<string>();
-      for (const note of notes.data) {
-        const folder = note.path.substring(0, note.path.lastIndexOf('/'));
-        if (folder) {
-          folders.add(folder);
-        }
-      }
-
-      return { success: true, data: Array.from(folders).sort() };
+    } catch {
+      // Fall through to extracting from notes
     }
+
+    const notes = await this.getAllNotes();
+    if (!notes.success || !notes.data) {
+      return { success: false, error: 'Failed to list folders' };
+    }
+
+    return { success: true, data: this.collectFolders(notes.data) };
   }
 
   async listTags(): Promise<VaultOperationResult<string[]>> {
     try {
       const response = await this.client.get('/tags');
-      return { success: true, data: response.data };
-    } catch (error) {
-      // Fallback to extracting from notes
-      const notes = await this.getAllNotes();
-      if (!notes.success || !notes.data) {
-        return { success: false, error: 'Failed to list tags' };
+      if (Array.isArray(response.data)) {
+        return { success: true, data: response.data };
       }
-
-      const tags = new Set<string>();
-      for (const note of notes.data) {
-        if (note.tags) {
-          note.tags.forEach(tag => tags.add(tag));
-        }
-      }
-
-      return { success: true, data: Array.from(tags).sort() };
+    } catch {
+      // Fall through to extracting from notes
     }
+
+    const notes = await this.getAllNotes();
+    if (!notes.success || !notes.data) {
+      return { success: false, error: 'Failed to list tags' };
+    }
+
+    return { success: true, data: this.collectTags(notes.data) };
   }
 
   async close(): Promise<void> {
     if (this.syncInterval) {
       clearInterval(this.syncInterval);
+      this.syncInterval = undefined;
     }
     this.notesCache.clear();
+    this.synced = false;
   }
 
   // Private helper methods
 
-  private async syncVault(): Promise<void> {
+  private normalizePath(notePath: string): string {
+    const path = normalizeNotePath(notePath);
+    // Same rules as a local vault: no absolute paths, no `..` segments.
+    resolveVaultPath('/', path);
+    return path;
+  }
+
+  private async fetchRaw(path: string): Promise<string> {
+    const response = await this.client.get(`/vault/${encodePath(path)}`);
+    const data = response.data;
+
+    if (typeof data === 'string') {
+      return data;
+    }
+    if (data && typeof data === 'object' && typeof data.content === 'string') {
+      return data.content;
+    }
+    return '';
+  }
+
+  private async fetchNote(path: string): Promise<Note> {
+    return parseNote(path, await this.fetchRaw(path));
+  }
+
+  private async exists(path: string): Promise<boolean> {
     try {
-      const response = await this.client.get('/vault');
-      const notes = response.data.notes || response.data;
-
-      this.notesCache.clear();
-
-      if (Array.isArray(notes)) {
-        for (const noteData of notes) {
-          try {
-            const content = noteData.content || '';
-            const path = noteData.path || noteData.name;
-
-            if (path && content) {
-              const note = parseNote(path, content);
-              this.notesCache.set(path, note);
-            }
-          } catch (error) {
-            console.error(`Failed to parse note:`, error);
-          }
-        }
-      }
+      await this.client.get(`/vault/${encodePath(path)}`);
+      return true;
     } catch (error) {
-      console.error('Failed to sync vault:', error);
+      if (error instanceof HttpError && error.status === 404) {
+        return false;
+      }
       throw error;
     }
+  }
+
+  private refreshBacklinks(): void {
+    assignBacklinks(this.notesCache.values());
+  }
+
+  private async syncVault(): Promise<void> {
+    const response = await this.client.get('/vault');
+    const notes = Array.isArray(response.data) ? response.data : response.data?.notes;
+
+    if (!Array.isArray(notes)) {
+      throw new Error('Unexpected response from GET /vault: expected an array of notes or { "notes": [...] }');
+    }
+
+    const fresh = new Map<string, Note>();
+
+    for (const noteData of notes) {
+      try {
+        const rawPath = noteData?.path ?? noteData?.name;
+        if (typeof rawPath !== 'string' || rawPath.length === 0) {
+          continue;
+        }
+
+        // An empty note is still a note.
+        const content = typeof noteData.content === 'string' ? noteData.content : '';
+        const path = this.normalizePath(rawPath);
+        fresh.set(path, parseNote(path, content));
+      } catch (error) {
+        console.error('Failed to parse note:', describe(error));
+      }
+    }
+
+    this.notesCache = fresh;
+    this.synced = true;
+    this.refreshBacklinks();
   }
 }
