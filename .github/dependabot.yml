@@ -24,6 +24,15 @@ updates:
       production:
         dependency-type: production
         update-types: [minor, patch]
+    ignore:
+      # Types for the oldest Node.js that "engines" allows (22), so the code cannot use an
+      # API that is missing there. Their major versions follow Node's.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # typescript-eslint does not accept TypeScript 6.1 or newer yet, and ts-jest not 7.
+      # Remove this when both do.
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
 
   - package-ecosystem: github-actions
     directory: /
