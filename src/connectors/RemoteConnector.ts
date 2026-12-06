@@ -221,6 +221,39 @@ export class RemoteConnector extends BaseConnector {
     }
   }
 
+  protected readRaw(notePath: string): Promise<string> {
+    return this.fetchRaw(this.normalizePath(notePath));
+  }
+
+  protected async writeRaw(notePath: string, text: string): Promise<void> {
+    const path = this.normalizePath(notePath);
+    await this.client.put(`/vault/${encodePath(path)}`, { content: text });
+    this.notesCache.delete(path);
+  }
+
+  protected async renameFile(from: string, to: string): Promise<void> {
+    const fromPath = this.normalizePath(from);
+    const toPath = this.normalizePath(to);
+    if (fromPath.toLowerCase() === toPath.toLowerCase()) {
+      // The server may treat both spellings as one file: writing the new one
+      // and deleting the old one could delete the note.
+      throw new Error('A remote vault cannot change only the letter case of a note path');
+    }
+    if (await this.exists(toPath)) {
+      throw new Error(`A note already exists at ${toPath}`);
+    }
+
+    await this.client.post(`/vault/${encodePath(toPath)}`, { content: await this.fetchRaw(fromPath) });
+    await this.client.delete(`/vault/${encodePath(fromPath)}`);
+    this.notesCache.delete(fromPath);
+    this.notesCache.delete(toPath);
+  }
+
+  invalidate(): void {
+    // Several notes changed at once; read the vault again on the next request.
+    this.synced = false;
+  }
+
   async getStats(): Promise<VaultOperationResult<VaultStats>> {
     try {
       // Try server-side stats first

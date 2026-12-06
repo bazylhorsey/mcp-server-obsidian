@@ -5,11 +5,26 @@
 
 import type { Note, SearchOptions, VaultOperationResult, VaultStats, VaultConfig } from '../types/index.js';
 import type { VaultPathOptions } from '../utils/paths.js';
+import { normalizeNotePath } from '../utils/paths.js';
 import { countWords } from '../utils/markdown.js';
+import { errorMessage } from '../utils/errors.js';
+import { linkBreaks, planMove, rewriteLinks } from '../utils/rename.js';
 
 export interface CreateNoteOptions {
   /** Replace the note if it already exists instead of failing. */
   overwrite?: boolean;
+}
+
+export interface MoveNoteOptions {
+  /** Rewrite links in other notes so they still reach the note (default: true). */
+  updateLinks?: boolean;
+}
+
+export interface MoveNoteResult {
+  from: string;
+  to: string;
+  /** Notes whose links were rewritten, by their path after the move. */
+  updatedNotes: Array<{ path: string; links: number }>;
 }
 
 export abstract class BaseConnector {
@@ -113,6 +128,86 @@ export abstract class BaseConnector {
    * Delete a note
    */
   abstract deleteNote(path: string): Promise<VaultOperationResult<void>>;
+
+  /**
+   * Move or rename a note. Fails if another note is already at `to`. Unless
+   * told otherwise, links that would stop reaching the note are rewritten in
+   * every note that has them, the moved note included.
+   */
+  async moveNote(from: string, to: string, options: MoveNoteOptions = {}): Promise<VaultOperationResult<MoveNoteResult>> {
+    try {
+      this.assertWritable();
+
+      const all = await this.getAllNotes();
+      if (!all.success || !all.data) {
+        throw new Error(all.error ?? 'Failed to read the vault');
+      }
+      const notes = all.data;
+
+      const source = notes.find(note => note.path.toLowerCase() === normalizeNotePath(from).toLowerCase());
+      if (!source) {
+        throw new Error(`Note not found: ${normalizeNotePath(from)}`);
+      }
+      const fromPath = source.path;
+      const toPath = normalizeNotePath(to);
+      if (toPath === fromPath) {
+        throw new Error(`The note is already at ${toPath}`);
+      }
+      const clash = notes.find(note => note.path.toLowerCase() === toPath.toLowerCase());
+      if (clash && clash.path !== fromPath) {
+        throw new Error(`A note already exists at ${clash.path}`);
+      }
+
+      // Work out every change before touching anything.
+      const rewrites: Array<{ path: string; text: string; links: number }> = [];
+      if (options.updateLinks !== false) {
+        const plan = planMove(notes, fromPath, toPath);
+        for (const note of notes) {
+          const affected =
+            note.path === fromPath || (note.links ?? []).some(link => linkBreaks(plan, link.target, note.path));
+          if (!affected) {
+            continue;
+          }
+          const { text, count } = rewriteLinks(plan, await this.readRaw(note.path), note.path);
+          if (count > 0) {
+            rewrites.push({ path: note.path === fromPath ? toPath : note.path, text, links: count });
+          }
+        }
+      }
+
+      await this.renameFile(fromPath, toPath);
+      for (const rewrite of rewrites) {
+        await this.writeRaw(rewrite.path, rewrite.text);
+      }
+      this.invalidate();
+
+      return {
+        success: true,
+        data: {
+          from: fromPath,
+          to: toPath,
+          updatedNotes: rewrites.map(rewrite => ({ path: rewrite.path, links: rewrite.links })),
+        },
+      };
+    } catch (error) {
+      return { success: false, error: `Failed to move note: ${errorMessage(error)}` };
+    }
+  }
+
+  /**
+   * The note's file as it is stored, frontmatter included
+   */
+  protected abstract readRaw(path: string): Promise<string>;
+
+  /**
+   * Replace the note's file with `text`
+   */
+  protected abstract writeRaw(path: string, text: string): Promise<void>;
+
+  /**
+   * Move a note's file. `to` is free, or differs from `from` only in case.
+   */
+  protected abstract renameFile(from: string, to: string): Promise<void>;
 
   /**
    * Get vault statistics

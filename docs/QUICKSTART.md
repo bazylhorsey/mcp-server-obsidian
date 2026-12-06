@@ -78,9 +78,11 @@ Once connected, you can use these tools:
 
 - `list_vaults` - List the configured vaults
 - `get_note` - Get a specific note
+- `list_notes` - List the notes in the vault or a folder
 - `search_notes` - Search notes by query, tags, or folder
 - `create_note` - Create a new note
 - `update_note` - Update an existing note
+- `move_note` - Move or rename a note, keeping links to it working
 - `delete_note` - Delete a note
 - `get_vault_stats` - Get vault statistics
 - `list_tags` - List all tags

@@ -370,6 +370,55 @@ export class CanvasService {
   }
 
   /**
+   * Point file cards that show `from` at `to` instead, in every canvas.
+   * Returns the canvases that changed.
+   */
+  async renameFileReferences(vaultPath: VaultRoot, from: string, to: string): Promise<VaultOperationResult<string[]>> {
+    try {
+      const canvases = await this.listCanvasFiles(vaultPath);
+      if (!canvases.success || !canvases.data) {
+        throw new Error(canvases.error ?? 'Failed to list canvases');
+      }
+
+      const wanted = from.toLowerCase();
+      const changed: string[] = [];
+      for (const canvasPath of canvases.data) {
+        const fullPath = await this.resolve(vaultPath, canvasPath);
+        const updated = await withFileLock(fullPath, async () => {
+          let data: CanvasData;
+          try {
+            data = await this.load(fullPath);
+          } catch {
+            // A canvas that cannot be read is not one this move can fix.
+            return false;
+          }
+          let count = 0;
+          for (const node of data.nodes) {
+            if (node.type === 'file' && typeof node.file === 'string' && node.file.toLowerCase() === wanted) {
+              node.file = to;
+              count++;
+            }
+          }
+          if (count > 0) {
+            await this.save(fullPath, data);
+          }
+          return count > 0;
+        });
+        if (updated) {
+          changed.push(canvasPath);
+        }
+      }
+
+      return { success: true, data: changed };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to update canvases: ${describeError(error)}`
+      };
+    }
+  }
+
+  /**
    * List all canvas files in vault
    */
   async listCanvasFiles(vaultPath: VaultRoot): Promise<VaultOperationResult<string[]>> {

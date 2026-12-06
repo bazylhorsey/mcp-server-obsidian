@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-obsidian",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "MCP server for Obsidian vaults: notes, search, knowledge graph, canvas, Dataview-style queries, templates and periodic notes. Reads the vault folder directly; no plugin needed.",
   "mcpName": "io.github.bazylhorsey/mcp-server-obsidian",
   "type": "module",

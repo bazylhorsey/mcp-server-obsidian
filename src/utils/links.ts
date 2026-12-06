@@ -54,7 +54,12 @@ export class LinkResolver {
   private readonly byName = new Map<string, string[]>();
   private readonly byTitle = new Map<string, string>();
 
-  constructor(notes: Iterable<Pick<Note, 'path' | 'title'>>) {
+  /**
+   * `titles: false` resolves the way Obsidian does, by path and file name
+   * only, without falling back to a note's title.
+   */
+  constructor(notes: Iterable<Pick<Note, 'path' | 'title'>>, options: { titles?: boolean } = {}) {
+    const titles = options.titles !== false;
     for (const note of notes) {
       const key = stripMarkdownExtension(note.path).toLowerCase();
       this.byPath.set(key, note.path);
@@ -68,7 +73,7 @@ export class LinkResolver {
       }
 
       // Titles come from frontmatter and may not be text.
-      const title = note.title === undefined || note.title === null ? '' : String(note.title).toLowerCase();
+      const title = !titles || note.title === undefined || note.title === null ? '' : String(note.title).toLowerCase();
       if (title && !this.byTitle.has(title)) {
         this.byTitle.set(title, note.path);
       }

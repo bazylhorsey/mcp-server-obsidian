@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-05
+
+### Added
+
+- **`move_note`** moves or renames a note and keeps the links to it working, as Obsidian
+  does: wikilinks, Markdown links and embeds in every note (the moved note's own relative
+  links included), and file cards on canvases in local vaults. A link is rewritten only when
+  it would otherwise reach a different note, in the shortest form that is still unambiguous;
+  headings, block references and aliases are kept. It never replaces an existing note, and
+  `updateLinks: false` moves the file alone. Remote vaults move a note by writing it under
+  the new path and deleting the old one.
+- **`list_notes`** lists the notes in a vault or folder by path, title and modification time,
+  without their content, with `limit` and `offset` for large vaults.
+- `glama.json`, naming the maintainer for the server's listing on Glama.
+
+### Changed
+
+- **Every tool description was rewritten** to say what the tool returns, what it changes, and
+  when to use it instead of a similar tool, so that clients pick the right tool the first time.
+
 ## [2.0.1] - 2026-12-05
 
 ### Fixed
@@ -169,6 +189,7 @@ a new name, `mcp-server-obsidian`, and is on npm for the first time.
 
 Initial version.
 
+[2.1.0]: https://github.com/bazylhorsey/mcp-server-obsidian/releases/tag/v2.1.0
 [2.0.1]: https://github.com/bazylhorsey/mcp-server-obsidian/releases/tag/v2.0.1
 [2.0.0]: https://github.com/bazylhorsey/mcp-server-obsidian/releases/tag/v2.0.0
 [1.0.0]: https://github.com/bazylhorsey/mcp-server-obsidian/tree/ba06b16757467b5a0acf5eebc71398213c254ede

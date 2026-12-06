@@ -224,6 +224,39 @@ export class LocalConnector extends BaseConnector {
     }
   }
 
+  protected async readRaw(notePath: string): Promise<string> {
+    return fs.readFile(await resolveVaultPathStrict(this.root, notePath, this.pathOptions), 'utf-8');
+  }
+
+  protected async writeRaw(notePath: string, text: string): Promise<void> {
+    const fullPath = await resolveVaultPathStrict(this.root, notePath, this.pathOptions);
+    await withFileLock(fullPath, () => fs.writeFile(fullPath, text, 'utf-8'));
+  }
+
+  protected async renameFile(from: string, to: string): Promise<void> {
+    const fromPath = await resolveVaultPathStrict(this.root, from, this.pathOptions);
+    const toPath = await resolveVaultPathStrict(this.root, to, this.pathOptions);
+
+    // rename() replaces whatever is at the destination; it must be free, or
+    // be this very file under another letter case.
+    try {
+      const [existing, source] = await Promise.all([fs.lstat(toPath), fs.lstat(fromPath)]);
+      if (existing.ino !== source.ino || existing.dev !== source.dev) {
+        throw new Error(`A file already exists at ${to}`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
+
+    await fs.mkdir(path.dirname(toPath), { recursive: true });
+    await fs.rename(fromPath, toPath);
+    if (this.index.delete(from)) {
+      this.backlinksDirty = true;
+    }
+  }
+
   async getStats(): Promise<VaultOperationResult<VaultStats>> {
     try {
       const allNotes = await this.getAllNotes();

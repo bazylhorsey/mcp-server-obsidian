@@ -1,4 +1,4 @@
-import { extractInternalLinks, extractEmbedLinks, extractTags, maskCode, parseNote, parseMarkdown, serializeNote, countWords, titleFromPath } from '../markdown.js';
+import { extractInternalLinks, extractEmbedLinks, extractTags, findLinkSpans, maskCode, parseNote, parseMarkdown, serializeNote, countWords, titleFromPath } from '../markdown.js';
 
 describe('Markdown Utils', () => {
   describe('extractInternalLinks', () => {
@@ -57,6 +57,20 @@ describe('Markdown Utils', () => {
       const links = extractEmbedLinks(content, 'source.md');
       
       expect(links).toHaveLength(2);
+    });
+  });
+
+  describe('findLinkSpans', () => {
+    it('locates where each target is written', () => {
+      const content = 'A [[ Plan#Goals|goals]], ![[pic.png]], [x](My%20Note.md#top) and [y](<My Note.md>). `[[code]]`';
+      const spans = findLinkSpans(content);
+
+      expect(spans.map(span => [span.kind, span.embed, span.target, content.slice(span.start, span.end), span.angle])).toEqual([
+        ['wikilink', false, 'Plan', 'Plan', false],
+        ['wikilink', true, 'pic.png', 'pic.png', false],
+        ['markdown', false, 'My Note.md', 'My%20Note.md', false],
+        ['markdown', false, 'My Note.md', 'My Note.md', true],
+      ]);
     });
   });
 

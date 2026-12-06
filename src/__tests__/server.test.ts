@@ -118,10 +118,12 @@ describe('ObsidianMCPServer', () => {
         'get_vault_stats',
         'list_canvas_files',
         'list_folders',
+        'list_notes',
         'list_periodic_notes',
         'list_tags',
         'list_templates',
         'list_vaults',
+        'move_note',
         'render_template',
         'search_notes',
         'suggest_links',
@@ -293,6 +295,88 @@ describe('ObsidianMCPServer', () => {
 
       expect(byTag.payload.data.map((note: { path: string }) => note.path).sort()).toEqual(['Projects/Alpha Notes.md', 'Projects/Plan.md']);
       expect(byFolder.payload.data).toHaveLength(1);
+    });
+  });
+
+  describe('listing and moving notes', () => {
+    it('lists notes without content, by folder and in pages', async () => {
+      const all = await session.call('list_notes');
+      const projects = await session.call('list_notes', { folder: 'Projects/' });
+      const page = await session.call('list_notes', { limit: 2, offset: 1 });
+
+      expect(all.payload.total).toBe(5);
+      expect(all.payload.notes.map((note: { path: string }) => note.path)).toEqual([
+        'Home.md',
+        'Ideas.md',
+        'Projects/Alpha Notes.md',
+        'Projects/Plan.md',
+        'Templates/meeting.md',
+      ]);
+      expect(all.payload.notes[3]).toEqual({ path: 'Projects/Plan.md', title: 'The Plan', modified: expect.any(String) });
+      expect(projects.payload.notes.map((note: { path: string }) => note.path)).toEqual(['Projects/Alpha Notes.md', 'Projects/Plan.md']);
+      expect(page.payload).toMatchObject({ total: 5, offset: 1, notes: [{ path: 'Ideas.md' }, { path: 'Projects/Alpha Notes.md' }] });
+    });
+
+    it('moves a note and rewrites the links and canvas cards that pointed at it', async () => {
+      await temp.write('Board.canvas', JSON.stringify({
+        nodes: [
+          { id: 'a', type: 'file', file: 'Projects/Plan.md', x: 0, y: 0, width: 10, height: 10 },
+          { id: 'b', type: 'file', file: 'Ideas.md', x: 0, y: 0, width: 10, height: 10 },
+        ],
+        edges: [],
+      }));
+      await temp.write('Links.md', 'Path link: [plan](Projects/Plan.md#Intro). Embed: ![[Plan]]\n');
+
+      const moved = await session.call('move_note', { from: 'projects/plan', to: 'Archive/Roadmap' });
+
+      expect(moved.isError).toBe(false);
+      expect(moved.payload).toEqual({
+        from: 'Projects/Plan.md',
+        to: 'Archive/Roadmap.md',
+        updatedNotes: [
+          { path: 'Home.md', links: 1 },
+          { path: 'Links.md', links: 2 },
+        ],
+        updatedCanvases: ['Board.canvas'],
+      });
+      expect(await temp.exists('Projects/Plan.md')).toBe(false);
+      expect(await temp.read('Archive/Roadmap.md')).toMatch(/^---\nstatus: active/);
+      expect(await temp.read('Home.md')).toBe('# Home\n\nSee [[Roadmap]] and [[Ideas]]. #index\n');
+      expect(await temp.read('Links.md')).toBe('Path link: [plan](Archive/Roadmap.md#Intro). Embed: ![[Roadmap]]\n');
+      expect(JSON.parse(await temp.read('Board.canvas')).nodes.map((node: { file: string }) => node.file)).toEqual([
+        'Archive/Roadmap.md',
+        'Ideas.md',
+      ]);
+
+      // The vault reflects the move straight away.
+      const note = await session.call('get_note', { path: 'Archive/Roadmap' });
+      expect(note.payload.data.backlinks.map((link: { source: string }) => link.source).sort()).toEqual(['Home.md', 'Links.md', 'Links.md']);
+    });
+
+    it('can move a note without touching links', async () => {
+      const moved = await session.call('move_note', { from: 'Ideas', to: 'Thoughts', updateLinks: false });
+
+      expect(moved.payload).toMatchObject({ to: 'Thoughts.md', updatedNotes: [], updatedCanvases: [] });
+      expect(await temp.read('Home.md')).toBe('# Home\n\nSee [[Plan]] and [[Ideas]]. #index\n');
+    });
+
+    it('refuses to replace another note or move one that does not exist', async () => {
+      const clash = await session.call('move_note', { from: 'Ideas', to: 'Home' });
+      const missing = await session.call('move_note', { from: 'Nope', to: 'Elsewhere' });
+      const escape = await session.call('move_note', { from: 'Ideas', to: '../outside' });
+
+      expect(clash.payload.error).toBe('Failed to move note: A note already exists at Home.md');
+      expect(missing.payload.error).toBe('Failed to move note: Note not found: Nope.md');
+      expect(escape.isError).toBe(true);
+      expect(await temp.read('Ideas.md')).toBe('# Ideas\n\nLoose thoughts.\n');
+      expect((await fs.readdir(temp.base)).sort()).toEqual(['vault']);
+    });
+
+    it('changes only the letter case of a name', async () => {
+      const moved = await session.call('move_note', { from: 'Ideas', to: 'IDEAS' });
+
+      expect(moved.payload).toMatchObject({ from: 'Ideas.md', to: 'IDEAS.md' });
+      expect(await temp.read('IDEAS.md')).toBe('# Ideas\n\nLoose thoughts.\n');
     });
   });
 
@@ -521,6 +605,7 @@ describe('ObsidianMCPServer', () => {
         await session.call('create_note', { path: 'New.md', content: 'x' }),
         await session.call('update_note', { path: 'Home.md', content: 'x' }),
         await session.call('delete_note', { path: 'Home.md' }),
+        await session.call('move_note', { from: 'Home.md', to: 'Elsewhere.md' }),
         await session.call('create_canvas', { path: 'new' }),
         await session.call('add_canvas_node', { canvasPath: 'c', nodeType: 'text', text: 'y', x: 0, y: 0, width: 1, height: 1 }),
         await session.call('add_canvas_edge', { canvasPath: 'c', fromNode: 'n', toNode: 'n' }),

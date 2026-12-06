@@ -31,6 +31,7 @@ export interface ServerInfo {
 }
 
 const PERIODS = ['daily', 'weekly', 'monthly', 'yearly'] as const;
+const PERIOD_NOUN: Record<PeriodicNoteType, string> = { daily: 'day', weekly: 'week', monthly: 'month', yearly: 'year' };
 
 // Tool behaviour hints for clients (which calls are safe to run unprompted).
 const READ_ONLY: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
@@ -236,7 +237,8 @@ export class ObsidianMCPServer {
       'list_vaults',
       {
         title: 'List vaults',
-        description: 'List the configured vaults and whether each one is available',
+        description:
+          'List the vaults this server is configured with: each one\'s name, type (local or remote), whether it is read-only, and whether it opened (with the error if not). Call it first when several vaults are configured: the other tools take one of these names as "vault". Read-only.',
         annotations: READ_ONLY,
         inputSchema: {},
       },
@@ -260,7 +262,8 @@ export class ObsidianMCPServer {
       'get_vault_stats',
       {
         title: 'Get vault statistics',
-        description: 'Get statistics about a vault',
+        description:
+          'Count a vault\'s notes, words and links, how many notes use each tag, and when a note last changed. Use it for an overview of a vault\'s size; use list_tags for just the tag names and analyze_graph for how the notes connect. Read-only; reads every note.',
         annotations: READ_ONLY,
         inputSchema: { vault: vaultArg },
       },
@@ -271,7 +274,8 @@ export class ObsidianMCPServer {
       'list_tags',
       {
         title: 'List tags',
-        description: 'List all tags in a vault',
+        description:
+          'List every tag used in a vault, from #tags in note bodies and the tags frontmatter property, sorted and without counts. Nested tags are listed in full (project/alpha). For how many notes use each tag use get_vault_stats; to find the notes with a tag use search_notes with "tags". Read-only.',
         annotations: READ_ONLY,
         inputSchema: { vault: vaultArg },
       },
@@ -282,7 +286,8 @@ export class ObsidianMCPServer {
       'list_folders',
       {
         title: 'List folders',
-        description: 'List all folders in a vault',
+        description:
+          'List every folder in a vault that contains at least one note, including the folders above it, sorted. Empty folders and hidden ones (.obsidian, .trash) are not listed. To see the notes in a folder use list_notes. Read-only.',
         annotations: READ_ONLY,
         inputSchema: { vault: vaultArg },
       },
@@ -295,7 +300,8 @@ export class ObsidianMCPServer {
       'get_note',
       {
         title: 'Get note',
-        description: 'Get a note by its path',
+        description:
+          'Read one note: its Markdown body, parsed frontmatter, title, tags, outgoing links and backlinks (links to it from other notes). Use it when you know the path; find the path first with search_notes or list_notes. Fails if there is no such note. Read-only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -306,10 +312,42 @@ export class ObsidianMCPServer {
     );
 
     this.tool(
+      'list_notes',
+      {
+        title: 'List notes',
+        description:
+          'List the notes in a vault, or in one folder and the folders below it, with each note\'s path, title and last-modified time, sorted by path and without content. Use it to see what exists or to page through a large vault with limit and offset; "total" is the number of notes before paging. To find notes by text or tag use search_notes; to read one use get_note. Read-only.',
+        annotations: READ_ONLY,
+        inputSchema: {
+          vault: vaultArg,
+          folder: z.string().optional().describe('Only notes inside this folder, e.g. "Projects" (default: the whole vault)'),
+          limit: z.number().int().positive().max(1000).optional().describe('Maximum number of notes to return (default: 200)'),
+          offset: z.number().int().nonnegative().optional().describe('Number of notes to skip, for paging (default: 0)'),
+        },
+      },
+      async args => {
+        let notes = await this.getNotes(this.getConnector(args.vault));
+        const folder = (args.folder ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        if (folder) {
+          const prefix = `${folder.toLowerCase()}/`;
+          notes = notes.filter(note => note.path.toLowerCase().startsWith(prefix));
+        }
+        const offset = args.offset ?? 0;
+        const page = notes.slice(offset, offset + (args.limit ?? 200));
+        return {
+          total: notes.length,
+          offset,
+          notes: page.map(note => ({ path: note.path, title: note.title, modified: note.modifiedAt })),
+        };
+      }
+    );
+
+    this.tool(
       'search_notes',
       {
         title: 'Search notes',
-        description: 'Search for notes in a vault by title, path and content',
+        description:
+          'Find notes whose title, path or content contains the query, as a case-insensitive substring (not a regex or fuzzy match), optionally only notes with one of the given tags or inside a folder. Returns whole notes including content, so set "limit" on a large vault. To filter by frontmatter values use dataview_query; to list notes without content use list_notes. Read-only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -333,7 +371,8 @@ export class ObsidianMCPServer {
       'create_note',
       {
         title: 'Create note',
-        description: 'Create a new note. Fails if a note already exists at the path unless overwrite is true.',
+        description:
+          'Create a Markdown note at a path, creating any missing folders. Frontmatter can be passed as an object or written in content as a --- block. Fails if a note is already there unless "overwrite" is true, which replaces that note entirely. Returns the new note. To start from a template use create_from_template; to change a note use update_note.',
         annotations: CREATES,
         inputSchema: {
           vault: vaultArg,
@@ -354,7 +393,7 @@ export class ObsidianMCPServer {
       {
         title: 'Update note',
         description:
-          'Replace the content of an existing note. The note keeps its frontmatter unless "frontmatter" is given, which then replaces it.',
+          'Replace the body of an existing note. The note keeps its frontmatter unless "frontmatter" is given, which replaces it, or the new content starts with its own --- block. Fails if there is no such note (use create_note). Returns the updated note. To rename or move a note use move_note.',
         annotations: CHANGES,
         inputSchema: {
           vault: vaultArg,
@@ -367,10 +406,50 @@ export class ObsidianMCPServer {
     );
 
     this.tool(
+      'move_note',
+      {
+        title: 'Move or rename note',
+        description:
+          'Move or rename a note, creating any missing folders, and rewrite the links to it so they keep working: wikilinks, Markdown links and embeds in every note, and file cards on canvases in local vaults. Fails if a note is already at the new path. Returns the old and new path and the notes and canvases that were changed. Pass updateLinks: false to move the file alone.',
+        annotations: CHANGES,
+        inputSchema: {
+          vault: vaultArg,
+          from: z.string().min(1).describe('Current path of the note'),
+          to: z.string().min(1).describe('New path, e.g. "Archive/Plan.md" (".md" may be omitted)'),
+          updateLinks: z
+            .boolean()
+            .optional()
+            .describe('Rewrite links to the note in other notes and canvases (default: true)'),
+        },
+      },
+      async args => {
+        const connector = this.getConnector(args.vault);
+        const updateLinks = args.updateLinks !== false;
+        const moved = await connector.moveNote(args.from, args.to, { updateLinks });
+        if (!moved.success || !moved.data) {
+          return moved;
+        }
+
+        let updatedCanvases: string[] = [];
+        if (updateLinks && connector.type === 'local' && connector.vaultPath) {
+          const root = { path: connector.vaultPath, allowSymlinkEscape: connector.pathOptions.allowSymlinkEscape };
+          const result = await this.canvasService.renameFileReferences(root, moved.data.from, moved.data.to);
+          if (!result.success) {
+            throw new Error(`The note moved, but its canvas cards were not updated: ${result.error}`);
+          }
+          updatedCanvases = result.data ?? [];
+        }
+
+        return { ...moved.data, updatedCanvases };
+      }
+    );
+
+    this.tool(
       'delete_note',
       {
         title: 'Delete note',
-        description: 'Permanently delete a note',
+        description:
+          'Permanently delete one note. The file is removed, not moved to Obsidian\'s trash, so this cannot be undone; links to it in other notes are left pointing at nothing. Fails if there is no such note. To keep the note under another path use move_note.',
         annotations: CHANGES,
         inputSchema: {
           vault: vaultArg,
@@ -386,7 +465,8 @@ export class ObsidianMCPServer {
       'get_knowledge_graph',
       {
         title: 'Get knowledge graph',
-        description: 'Get the complete knowledge graph for a vault',
+        description:
+          'Return a vault\'s whole graph as nodes and edges: notes, tags, folders, link targets that do not exist yet (unresolved) and linked attachments, joined by link, embed, tag and folder edges. The output grows with the vault; for a summary use analyze_graph, for one note\'s neighbourhood get_related_notes. Read-only.',
         annotations: READ_ONLY,
         inputSchema: { vault: vaultArg },
       },
@@ -397,7 +477,8 @@ export class ObsidianMCPServer {
       'get_related_notes',
       {
         title: 'Get related notes',
-        description: 'Get notes related to a specific note through links and backlinks',
+        description:
+          'List the notes connected to one note by links in either direction, up to maxDepth links away (default 2), nearest first. Returns whole notes. Use it to gather the context around a note; use suggest_links for notes that are not linked yet but may belong together, find_path for how two given notes connect. Read-only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -415,7 +496,8 @@ export class ObsidianMCPServer {
       'analyze_graph',
       {
         title: 'Analyze knowledge graph',
-        description: 'Analyze the knowledge graph structure: hubs, orphan notes and clusters',
+        description:
+          'Summarise how a vault\'s notes connect: how many notes and links there are, the 10 most connected notes (hubs), orphan notes with no links in or out, and clusters of notes linked to each other, largest first. Use it to find central notes or gaps; get_knowledge_graph returns the raw graph instead. Read-only.',
         annotations: READ_ONLY,
         inputSchema: { vault: vaultArg },
       },
@@ -426,7 +508,8 @@ export class ObsidianMCPServer {
       'suggest_links',
       {
         title: 'Suggest links',
-        description: 'Suggest related notes for linking',
+        description:
+          'Suggest notes that a note does not link to yet but probably relates to, scored by shared tags, shared words in titles and being in the same folder. Returns up to "limit" {path, score} pairs, best first; it changes nothing. For notes that are already linked use get_related_notes. Read-only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -444,7 +527,8 @@ export class ObsidianMCPServer {
       'find_path',
       {
         title: 'Find path between notes',
-        description: 'Find the shortest chain of links leading from one note to another',
+        description:
+          'Find the shortest chain of links leading from one note to another. Returns {found, path}, where path lists the note paths from start to end, or is null when no chain exists. Links are followed forwards only unless followBacklinks is true, which treats them as two-way. Read-only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -475,7 +559,8 @@ export class ObsidianMCPServer {
       'get_canvas',
       {
         title: 'Get canvas',
-        description: 'Get canvas file contents',
+        description:
+          'Read a canvas (.canvas file): every card with its ID, type (file, text, link or group), position, size and color, and every edge between cards. Use the IDs with add_canvas_edge, delete_canvas_node and delete_canvas_edge; find canvases with list_canvas_files. Read-only; local vaults only.',
         annotations: READ_ONLY,
         inputSchema: { vault: vaultArg, path: canvasPathArg },
       },
@@ -486,7 +571,8 @@ export class ObsidianMCPServer {
       'create_canvas',
       {
         title: 'Create canvas',
-        description: 'Create a new empty canvas file. Fails if the canvas already exists.',
+        description:
+          'Create an empty canvas file (".canvas" is added if missing), creating any missing folders. Fails if a canvas is already there. Then add cards with add_canvas_node and connect them with add_canvas_edge. Local vaults only.',
         annotations: CREATES,
         inputSchema: { vault: vaultArg, path: z.string().min(1).describe('Path for new canvas') },
       },
@@ -501,7 +587,8 @@ export class ObsidianMCPServer {
       'add_canvas_node',
       {
         title: 'Add canvas node',
-        description: 'Add a node to canvas (file, text, link, or group)',
+        description:
+          'Add a card to an existing canvas: a file card showing a vault note or file ("file", optional "subpath"), a text card ("text", Markdown), a link card ("url") or a group box ("label"). x and y are the top-left corner in canvas pixels. Returns the new node with its generated ID, for add_canvas_edge. Local vaults only.',
         annotations: CREATES,
         inputSchema: {
           vault: vaultArg,
@@ -561,7 +648,8 @@ export class ObsidianMCPServer {
       'add_canvas_edge',
       {
         title: 'Add canvas edge',
-        description: 'Add an edge between two existing nodes in canvas',
+        description:
+          'Connect two cards on a canvas with an arrow from fromNode to toNode, optionally labelled and colored. Both nodes must already exist; their IDs come from get_canvas or add_canvas_node. Returns the new edge with its ID. Local vaults only.',
         annotations: CREATES,
         inputSchema: {
           vault: vaultArg,
@@ -592,7 +680,8 @@ export class ObsidianMCPServer {
       'delete_canvas_node',
       {
         title: 'Delete canvas node',
-        description: 'Delete a node from canvas, together with the edges attached to it',
+        description:
+          'Remove a card from a canvas together with every edge attached to it. The note or file a file card shows is not touched. Fails if the canvas has no node with that ID (see get_canvas). Local vaults only.',
         annotations: CHANGES,
         inputSchema: {
           vault: vaultArg,
@@ -611,7 +700,8 @@ export class ObsidianMCPServer {
       'delete_canvas_edge',
       {
         title: 'Delete canvas edge',
-        description: 'Delete an edge from canvas',
+        description:
+          'Remove one connection (edge) from a canvas; the cards it joined stay where they are. Edge IDs come from get_canvas or add_canvas_edge. Fails if the canvas has no edge with that ID. To remove a card and all its edges use delete_canvas_node. Local vaults only.',
         annotations: CHANGES,
         inputSchema: {
           vault: vaultArg,
@@ -630,7 +720,8 @@ export class ObsidianMCPServer {
       'list_canvas_files',
       {
         title: 'List canvas files',
-        description: 'List all canvas files in vault',
+        description:
+          'List the path of every canvas (.canvas file) in a vault, skipping hidden folders. Read one with get_canvas. Read-only; local vaults only.',
         annotations: READ_ONLY,
         inputSchema: { vault: vaultArg },
       },
@@ -644,7 +735,7 @@ export class ObsidianMCPServer {
       {
         title: 'Dataview query',
         description:
-          'Execute a Dataview-style query on notes: filter, sort, group and select by frontmatter, inline fields (key:: value) and file properties (path, title, tags, created, modified)',
+          'Query notes like a database by their metadata: frontmatter properties, inline fields (key:: value) and file properties (path, title, tags, created, modified). Filter with "from" (folders or #tags) and "where", then sort, group and pick fields. Returns the matching notes with the selected fields and totalCount, or groups when groupBy is set. This is the server\'s own engine: it needs no Dataview plugin and does not take DQL text. For text search use search_notes. Read-only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -702,7 +793,8 @@ export class ObsidianMCPServer {
       'get_note_metadata',
       {
         title: 'Get note metadata',
-        description: 'Get metadata for a specific note: frontmatter, inline fields and file properties',
+        description:
+          'Get one note\'s metadata without its body: frontmatter properties, inline fields (key:: value), tags, aliases, and file properties such as created and modified. These are the fields dataview_query filters on. Fails if there is no such note. Read-only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -726,7 +818,8 @@ export class ObsidianMCPServer {
       'get_unique_values',
       {
         title: 'Get unique values',
-        description: 'Get all unique values for a metadata field',
+        description:
+          'List the distinct values one metadata field has across all notes, from frontmatter or inline fields (key:: value); values inside lists are counted one by one. Use it before a dataview_query to see what to filter on, such as every status in use. Use dots for nested fields. Read-only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -747,7 +840,8 @@ export class ObsidianMCPServer {
       'list_templates',
       {
         title: 'List templates',
-        description: 'List all available templates',
+        description:
+          'List the templates in the vault\'s templates folder (the server\'s setting, else Obsidian\'s Templates plugin setting, else "Templates"), with each one\'s path, content, tags and any variables it declares in templateVariables. Preview one with render_template; make a note from one with create_from_template. Read-only; local vaults only.',
         annotations: READ_ONLY,
         inputSchema: { vault: vaultArg },
       },
@@ -761,7 +855,8 @@ export class ObsidianMCPServer {
       'render_template',
       {
         title: 'Render template',
-        description: 'Render a template with variables, without creating a note',
+        description:
+          'Fill in a template and return the text without writing anything: built-in variables such as {{date}}, {{time}} and {{title}}, the variables you pass, and {{name|default}} defaults for the rest. targetPath sets {{title}} and the other file variables. Use it to preview; create_from_template writes the result as a note. Read-only; local vaults only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -786,7 +881,8 @@ export class ObsidianMCPServer {
       'create_from_template',
       {
         title: 'Create note from template',
-        description: 'Create a new note from a template. Fails if the target note already exists.',
+        description:
+          'Create a new note from a template, filling in built-in variables like {{date}} and {{title}} and the ones you pass, and merging in any extra frontmatter. templatePath may be a bare name from the templates folder. Fails if a note is already at targetPath. Returns the new note\'s path. Local vaults only.',
         annotations: CREATES,
         inputSchema: {
           vault: vaultArg,
@@ -824,7 +920,7 @@ export class ObsidianMCPServer {
         `create_${type}_note`,
         {
           title: `Create ${type} note`,
-          description: `Create a ${type} note for a specific date, or return the existing one`,
+          description: `Create the ${type} note for the ${PERIOD_NOUN[type]} containing a date (default: the current one), using the folder, file name format and template configured for ${type} notes. If the note already exists it is left unchanged and returned, so this is also the way to get its path. Returns the note's path; read it with get_note. Local vaults only.`,
           annotations: CREATES,
           inputSchema: {
             vault: vaultArg,
@@ -853,7 +949,8 @@ export class ObsidianMCPServer {
       'get_periodic_note_info',
       {
         title: 'Get periodic note info',
-        description: 'Get info about a periodic note: its path and whether it exists',
+        description:
+          'Work out the daily, weekly, monthly or yearly note for a date: its path, title, the period\'s start date, and whether it exists yet. Creates nothing; use create_daily_note and the like for that. Read-only; local vaults only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -876,7 +973,8 @@ export class ObsidianMCPServer {
       'list_periodic_notes',
       {
         title: 'List periodic notes',
-        description: 'List periodic notes of a specific type, newest first',
+        description:
+          'List the existing periodic notes of one type (daily, weekly, monthly or yearly), newest first, each with its date, path and title, optionally only those between startDate and endDate. Read a note with get_note. Read-only; local vaults only.',
         annotations: READ_ONLY,
         inputSchema: {
           vault: vaultArg,
@@ -930,7 +1028,8 @@ export class ObsidianMCPServer {
       'get_active_note',
       {
         title: 'Get active note',
-        description: 'Get the note that is currently open in the Obsidian app',
+        description:
+          'Get the note open in the focused pane of the running Obsidian app, with its path and content. Use it to work on whatever the user is looking at. Needs Obsidian open with the Local REST API plugin. Read-only.',
         annotations: APP_READ,
         inputSchema: {},
       },
@@ -941,7 +1040,8 @@ export class ObsidianMCPServer {
       'list_obsidian_commands',
       {
         title: 'List Obsidian commands',
-        description: 'List the commands available in the Obsidian command palette',
+        description:
+          'List the commands in the running Obsidian app\'s command palette, from core and community plugins, each with its ID and name. Pass an ID to execute_obsidian_command. Needs Obsidian open with the Local REST API plugin. Read-only.',
         annotations: APP_READ,
         inputSchema: {},
       },

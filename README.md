@@ -2,6 +2,7 @@
 
 [![Tests](https://github.com/bazylhorsey/mcp-server-obsidian/actions/workflows/test.yml/badge.svg)](https://github.com/bazylhorsey/mcp-server-obsidian/actions/workflows/test.yml)
 [![npm](https://img.shields.io/npm/v/mcp-server-obsidian)](https://www.npmjs.com/package/mcp-server-obsidian)
+[![mcp-server-obsidian MCP server on Glama](https://glama.ai/mcp/servers/bazylhorsey/mcp-server-obsidian/badges/score.svg)](https://glama.ai/mcp/servers/bazylhorsey/mcp-server-obsidian)
 
 A Model Context Protocol (MCP) server for [Obsidian](https://obsidian.md/) vaults: notes, search, knowledge graph analysis, canvas, Dataview-style queries, templates and periodic notes. It reads the vault folder directly, so it needs no plugin and works whether or not Obsidian is running.
 
@@ -49,7 +50,8 @@ This is an independent community project. It is not affiliated with or endorsed 
 - Server-side search for remote vaults that offer it, client-side otherwise
 
 ### 📝 Note Operations
-- Read, create, update, and delete notes
+- Read, list, create, update, move, rename and delete notes
+- Moving or renaming a note rewrites the links to it in other notes and canvases, the way Obsidian does
 - Parse Obsidian-flavored markdown with frontmatter
 - Extract and track internal links, embeds, and tags
 - Automatic backlink generation, resolving links the way Obsidian does (`[[Plan]]` finds `Projects/Plan.md`)
@@ -362,9 +364,11 @@ The server exposes the following tools through the MCP protocol. Every tool take
 
 #### Note Operations
 - `get_note` - Retrieve a note by path
+- `list_notes` - List notes by path and title, without content, a folder or a page at a time
 - `search_notes` - Search notes with filters
 - `create_note` - Create a new note (fails if it exists, unless `overwrite` is set)
 - `update_note` - Replace the content of an existing note, keeping its frontmatter unless a new one is given
+- `move_note` - Move or rename a note and rewrite the links to it
 - `delete_note` - Delete a note permanently
 
 Note paths are relative to the vault and may omit `.md`.
@@ -784,6 +788,7 @@ Defaults: `Daily Notes/YYYY-MM-DD`, `Weekly Notes/GGGG-[W]WW`, `Monthly Notes/YY
 - **Frontmatter is data**: YAML is parsed with a data-only schema; nothing in a note is ever executed.
 - **No silent overwrites**: creating a note, a canvas or a note from a template fails if the target exists.
 - **`delete_note` is permanent**: the file is removed, not moved to a trash folder.
+- **`move_note` changes other notes**: unless `updateLinks` is `false`, it rewrites links in every note, and file cards in every canvas, that pointed at the moved note.
 - **Obsidian app tools**: `execute_obsidian_command` can do anything the command palette can. It exists only when `obsidianApi` is configured.
 - Remote vaults: Use HTTPS and secure API keys
 - API keys: Never commit to version control

@@ -220,6 +220,39 @@ describe('RemoteConnector', () => {
     });
   });
 
+  describe('moving notes', () => {
+    it('moves a note on the server and rewrites the links to it', async () => {
+      await start();
+
+      const moved = await connector.moveNote('Projects/Plan', 'Archive/Roadmap');
+
+      expect(moved).toEqual({
+        success: true,
+        data: { from: 'Projects/Plan.md', to: 'Archive/Roadmap.md', updatedNotes: [{ path: 'Home.md', links: 1 }] },
+      });
+      expect(notes.has('Projects/Plan.md')).toBe(false);
+      expect(notes.get('Archive/Roadmap.md')).toBe('---\nstatus: active\ntags: [project]\n---\nBack to [[Home]].\n');
+      expect(notes.get('Home.md')).toBe('# Home\n\nSee [[Roadmap]]. #index\n');
+      expect((await connector.getAllNotes()).data?.map(note => note.path).sort()).toEqual([
+        'Archive/Roadmap.md',
+        'Empty.md',
+        'Home.md',
+        'Projects/My Note #1.md',
+      ]);
+    });
+
+    it('refuses a move that would replace a note or only change letter case', async () => {
+      await start();
+
+      const clash = await connector.moveNote('Projects/Plan', 'Home');
+      const caseOnly = await connector.moveNote('Home', 'HOME');
+
+      expect(clash.error).toBe('Failed to move note: A note already exists at Home.md');
+      expect(caseOnly.error).toMatch(/cannot change only the letter case/);
+      expect(notes.has('Projects/Plan.md') && notes.has('Home.md')).toBe(true);
+    });
+  });
+
   describe('search, statistics and listings', () => {
     it('falls back to searching its own copy when the server has no search', async () => {
       await start();

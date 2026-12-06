@@ -53,6 +53,28 @@ interface RawLink {
   target: string;
   subpath?: string;
   text?: string;
+  kind: 'wikilink' | 'markdown';
+  /** Where the target is written in the content: [targetStart, targetEnd). */
+  targetStart: number;
+  targetEnd: number;
+  /** A Markdown link whose destination is written in <angle brackets>. */
+  angle?: boolean;
+}
+
+/**
+ * Where a link's target is written in a note, so that it can be changed in
+ * place. For a Markdown link the range covers the destination up to any `#`,
+ * still percent-encoded as written.
+ */
+export interface LinkSpan {
+  kind: 'wikilink' | 'markdown';
+  embed: boolean;
+  /** The target as a link resolver reads it: decoded, without `#subpath`. */
+  target: string;
+  start: number;
+  end: number;
+  /** The destination is written in <angle brackets> and is not encoded. */
+  angle: boolean;
 }
 
 // [[target#subpath|alias]], optionally prefixed with ! for an embed.
@@ -89,21 +111,35 @@ function scanLinks(content: string): RawLink[] {
       continue;
     }
 
+    const targetStart = match.index + match[1].length + 2 + (linkPath.length - linkPath.trimStart().length);
     found.push({
       index: match.index,
       embed: match[1] === '!',
       target,
       ...(subpath ? { subpath } : {}),
       text: alias || linkPath.trim(),
+      kind: 'wikilink',
+      targetStart,
+      targetEnd: targetStart + target.length,
     });
   }
 
   MARKDOWN_LINK_RE.lastIndex = 0;
   while ((match = MARKDOWN_LINK_RE.exec(masked)) !== null) {
     let destination = match[3];
-    if (destination.startsWith('<') && destination.endsWith('>')) {
+    const angle = destination.startsWith('<') && destination.endsWith('>');
+    if (angle) {
       destination = destination.slice(1, -1);
     }
+
+    // Find the destination as written: after "](" and any spaces.
+    let destinationAt = match[0].indexOf('](') + 2;
+    while (/\s/.test(match[0][destinationAt])) {
+      destinationAt++;
+    }
+    const rawStart = match.index + destinationAt + (angle ? 1 : 0);
+    const rawHash = destination.indexOf('#');
+    const rawEnd = rawStart + (rawHash === -1 ? destination.length : rawHash);
 
     // Web links, mail links and in-page anchors are not vault links.
     if (URL_SCHEME_RE.test(destination) || destination.startsWith('#') || destination.startsWith('//')) {
@@ -127,10 +163,29 @@ function scanLinks(content: string): RawLink[] {
       target,
       ...(subpath ? { subpath } : {}),
       text: match[2].trim() || target,
+      kind: 'markdown',
+      targetStart: rawStart,
+      targetEnd: rawEnd,
+      angle,
     });
   }
 
   return found.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * Every link and embed in a note body (frontmatter excluded), with where its
+ * target is written.
+ */
+export function findLinkSpans(content: string): LinkSpan[] {
+  return scanLinks(content).map((link) => ({
+    kind: link.kind,
+    embed: link.embed,
+    target: link.target,
+    start: link.targetStart,
+    end: link.targetEnd,
+    angle: link.angle === true,
+  }));
 }
 
 /**

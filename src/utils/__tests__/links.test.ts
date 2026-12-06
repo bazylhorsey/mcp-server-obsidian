@@ -53,6 +53,13 @@ describe('Link utils', () => {
       expect(resolver.resolve('Ada')).toBe('People/Ada Lovelace.md');
     });
 
+    it('can resolve by path and file name only, as Obsidian does', () => {
+      const strict = new LinkResolver([note('People/Ada Lovelace.md', 'Ada')], { titles: false });
+
+      expect(strict.resolve('Ada')).toBeUndefined();
+      expect(strict.resolve('Ada Lovelace')).toBe('People/Ada Lovelace.md');
+    });
+
     it('returns undefined for a note that does not exist', () => {
       expect(resolver.resolve('Missing')).toBeUndefined();
       expect(resolver.resolve('image.png')).toBeUndefined();
